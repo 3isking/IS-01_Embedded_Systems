@@ -2,7 +2,9 @@
 #define S2_DRV_MOTOR_H
 #include <stdbool.h>
 #include <stdint.h>
-/* Task context only. Calls are serialized across cores by a kernel mutex.
+/* Task context only. Only motor_task may issue movement commands.
+ * Other tasks publish sensor data or call robot_request_stop(); they must not
+ * compete for PWM ownership. motor_stop() from another task latches a stop.
  * subsystem2_init initializes once; motor_task services command deadlines.
  * Duty is percent, duration is ms; feedback is commanded, never measured.
  * Stop and allow physical settling before reversing a wheel.
@@ -28,6 +30,7 @@ typedef struct {
 
 void motor_stop(void);
 bool motor_init(void);
+bool motor_claim_owner(void); /* motor_task startup ONLY */
 void motor_update(void);
 bool motor_set_wheel_duty(float left_percent, float right_percent);
 bool motor_forward(float duty_percent);

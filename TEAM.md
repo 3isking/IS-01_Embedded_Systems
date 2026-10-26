@@ -1,7 +1,7 @@
 # Team and subsystems
 
-The tables are pre-filled with the **example** in `app_program/` (marked
-*example*). Replace those rows with your own as you replace the example code.
+Integrated RoboCar firmware (branch `RobotIntegration`). The template
+examples were replaced; see `docs/ROBOT_INTEGRATION.md` for bring-up steps.
 
 Fill this in at the start of the project and keep it up to date. It is the
 single place that says **who owns what**, so that five people can work in
@@ -17,11 +17,12 @@ subsystem, ask its owner or open a pull request for them to review.
 
 | # | Subsystem (what it does) | Student ID | GitHub username | Code | Tests |
 |---|---|---|---|---|---|
-| 1 | *example:* LED heartbeat on GP19 | | | `app_program/subsystem1/` | `testing/subsystem1/` |
-| 2 | *example:* Producer: makes a sample every 300 ms | | | `app_program/subsystem2/` | `testing/subsystem2/` |
-| 3 | Line sensors and consumer statistics | | | `app_program/subsystem3/` | `testing/subsystem3/` |
-| 4 | LSM303D terrain sensing (simulated odometry) | | | `app_program/subsystem4/` | `testing/subsystem4/` |
-| 5 | | | | `app_program/subsystem5/` | `testing/subsystem5/` |
+| 1 | WiFi/MQTT telemetry (outbound only) | 2500299 | | `app_program/subsystem1/` | `testing/subsystem1/` |
+| 2 | Motor control, sole PWM writer, robot state machine | 2502841 | | `app_program/subsystem2/` | `testing/subsystem2/` |
+| 3 | Line following, 3 IR sensors (barcode decoding not yet implemented) | 2500239 | | `app_program/subsystem3/` | `testing/subsystem3/` |
+| 4 | LSM303D terrain/hump measurement (invalid until encoders) | 2500309 | | `app_program/subsystem4/` | `testing/subsystem4/` |
+| 5 | HC-SR04 obstacle detection (scan/bypass not yet implemented) | 2500338 | | `app_program/subsystem5/` | `testing/subsystem5/` |
+| — | Shared RobotState + motion policy | all | | `app_program/robot_*.{c,h}` | `testing/integration/` |
 
 Shared files (`app_program/app_main.c`, `app_program/app.h`, this file)
 are changed only by agreement of the team. The exception is claiming an empty
@@ -50,30 +51,30 @@ fixed.
 | GP23, GP24, GP25, GP29 | *reserved* | Pico W radio |
 | GP0 | | (taken whenever the team builds with `CRASH_REPORT=1`) |
 | GP1 | | (taken whenever the team builds with `CRASH_REPORT=1`) |
-| GP2 | S4 | LSM303D SDA, I2C1 (physical pin 4) |
-| GP3 | S4 | LSM303D SCL, I2C1 (physical pin 5) |
-| GP4 | | |
-| GP5 | | |
-| GP6 | | |
-| GP7 | | |
-| GP8 | | |
-| GP9 | | |
-| GP10 | | |
-| GP11 | | |
+| GP2 | S4 | LSM303D SDA, I2C1 |
+| GP3 | S4 | LSM303D SCL, I2C1 |
+| GP4 | S2 | *reserved:* left encoder A (not implemented) |
+| GP5 | S2 | *reserved:* left encoder B (not implemented) |
+| GP6 | S5 | HC-SR04 Trig |
+| GP7 | S5 | HC-SR04 Echo — **via 10k/15k divider, never 5 V direct** |
+| GP8 | S2 | left motor M1A (PWM 4A) |
+| GP9 | S2 | left motor M1B (PWM 4B) |
+| GP10 | S2 | right motor M2A (PWM 5A) |
+| GP11 | S2 | right motor M2B (PWM 5B) |
 | GP12 | | |
 | GP13 | | |
 | GP14 | | |
-| GP15 | | |
-| GP16 | | |
-| GP17 | | |
+| GP15 | S5 | *reserved:* SG90 servo (PWM 7B, not implemented) |
+| GP16 | S2 | *reserved:* right encoder A (not implemented) |
+| GP17 | S2 | *reserved:* right encoder B (not implemented) |
 | GP18 | | |
-| GP19 | *example:* S1 | external LED (LED + 330 Ω to GND) |
+| GP19 | S4 | *reserved:* IMU INT1/DRDY — leave unconnected |
 | GP20 | | |
 | GP21 | | |
-| GP22 | | |
-| GP26 | S3 | left line sensor (ADC0) |
-| GP27 | S3 | right line sensor (ADC1) |
-| GP28 | S3 | Barcode reader (ADC2) |
+| GP22 | | (Robo Pico buzzer; unused, beep disabled) |
+| GP26 | S3 | left IR (ADC0) |
+| GP27 | S3 | centre IR (ADC1) |
+| GP28 | S3 | right IR / barcode (ADC2) — **open the VBAT-sense link first** |
 
 ## 3. Peripherals
 
@@ -110,9 +111,11 @@ the drivers have no locking to stop it.
 | I2C1 | S4 | `terrain_task` (local polled driver; kernel I2C stays disabled) | GP2 SDA, GP3 SCL |
 | SPI0 | | | |
 | SPI1 | | | |
-| ADC | S3 | `line_sensors` task (Pico SDK FIFO IRQ) | GP26–GP27 |
-| PWM slices (list) | | | |
-| WiFi radio, TCP/IP, MQTT | *kernel* | `cyw43_utk_task` (built in) | GP23–25, GP29 |
+| ADC | S3 | `line_sensors` (polled registers, no IRQ) | GP26–GP28 |
+| PWM slices 4, 5 | S2 | `motor_task` (sole writer) | GP8–GP11 |
+| PWM slice 7 | S5 | *reserved:* servo | GP15 |
+| SIO GPIO | S5 | `us_task` | GP6, GP7 |
+| WiFi radio, TCP/IP, MQTT | *kernel* | `cyw43_utk_task` (publish-only telemetry) | GP23–25, GP29 |
 
 ### WiFi and MQTT are special
 
@@ -146,11 +149,14 @@ change it only by team agreement. Write down every task you create.
 
 | Subsystem | Priority band | Tasks (name – priority – core) |
 |---|---|---|
-| 1 | 12–13 | *example:* led_task – 12 – any |
-| 2 | 14–15 | *example:* producer_task – 14 – core 1 |
-| 3 | 16–17 | consumer_task – 16 – core 0; line_sensors – 17 – core 0 |
-| 4 | 18–19 | terrain_task – 18 – any |
-| 5 | 20–21 | |
+| 2 | 12–13 | motor_task – 12 – core 1 (10 ms, highest application task) |
+| 3 | 14–15 | line_sensors – 14 – core 0 (10 ms) |
+| 5 | 16–17 | us_task – 16 – any (100 ms ping) |
+| 4 | 18–19 | terrain_task – 18 – any (20 ms) |
+| 1 | — | no task: telemetry formatted inside the kernel WiFi task (4, 200 ms) |
+
+Order follows the report: Motor P1 > Line P2 > Obstacle P3 > Terrain P4 > WiFi.
+The kernel tick is 1 ms (`CNF_TIMER_PERIOD`); timing is unmeasured on target.
 
 Core: `TP_PRC1` = core 0, `TP_PRC2` = core 1, or "any".
 
@@ -162,12 +168,16 @@ sends to it or waits on it. Agree on the data format before coding.
 
 | ID | From → To | Mechanism | Object ID name | Data / meaning | Agreed by |
 |---|---|---|---|---|---|
-| IF-01 | S2 → S3 | mailbox (owned by S3) | `mbx_samples` | `SAMPLE_MSG` in `subsystem2.h` | *example* |
-| IF-02 | S3 → S2 | semaphore + fixed memory pool (owned by S2) | `sem_slots`, `mpf_samples` | receiver returns the block, then 1 slot | *example* |
-| IF-03 | — | retired: monitor template removed | — | S3 no longer sends example summaries to S4 | — |
-| IF-04 | — | retired: monitor template removed | — | S4 no longer reads S3's example statistics | — |
-| IF-05 | — | retired: monitor template removed | — | S4 no longer pauses the LED task | — |
-| IF-06 | | | | | |
+| IF-R1 | S3 → RobotState | `robot_publish_line()` under Mstate (TMO_POL) | `RobotLine` | timestamped raw ADC, error −1000..1000, state | integration |
+| IF-R2 | S5 → RobotState | `robot_publish_range()` + stop flag | `RobotRange` | 9-bit cm (0 bad, 511 none), state | Tribunal CR1 |
+| IF-R3 | S4 → RobotState | `robot_publish_terrain()` | `TerrainTelemetry` | uint8 mm heights, validity flags | Tribunal CR1 |
+| IF-R4 | S2 → RobotState | `robot_publish_motor()` | `RobotMotor` | commanded duty; odometry `measured_valid=false` | integration |
+| IF-R5 | any → S2 | `robot_request_stop(cause)` event flag + `tk_wup_tsk` | stop flag | latched until local reset | Tribunal 23:08 |
+| IF-R6 | RobotState → S1 | `robot_snapshot()` copied, then formatted outside lock | JSON | ≥5 Hz status + bounded events | Tribunal 05:38 |
+| IF-S5-01/02 | S5 → any | event flag / getter (retained) | `flg_obstacle`, `s5_get_range` | see `subsystem5/INTERFACE.md` | Buddy 5 |
+
+Fault byte: one bit per owner (`ROBOT_FAULT_*`), written only under Mstate.
+Old template interfaces IF-01..05 were removed with the example code.
 
 Each interface is tested by at least one integration test
 (`testing/integration/TEST_LOG.md`).
@@ -175,19 +185,13 @@ Each interface is tested by at least one integration test
 ## 6. Kernel object budget
 
 Limits are set in `config/config.h`. If the team needs more, raise the
-limit there. The numbers below are the example's usage.
+limit there.
 
-| Object | Limit | S1 | S2 | S3 | S4 | S5 |
-|---|---|---|---|---|---|---|
-| Task | 32 | 1 | 1 | 1 | 1 | |
-| Semaphore | 16 | | 1 | | | |
-| Event flag | 16 | | | | | |
-| Mailbox | 12 | | | 1 | | |
-| Mutex | 12 | | | 1 | | |
-| Message buffer | 12 | | | | | |
-| Fixed memory pool | 12 | | 1 | | | |
-| Variable memory pool | 12 | | | | | |
-| Cyclic handler | 12 | 1 | | | | |
-| Alarm handler | 12 | | | | | |
+| Object | Limit | Shared | S1 | S2 | S3 | S4 | S5 |
+|---|---|---|---|---|---|---|---|
+| Task | 32 | | | 1 | 1 | 1 | 1 |
+| Event flag | 16 | 1 (stop) | | | | | 1 (+1 if beep) |
+| Mutex | 12 | 1 (Mstate) | | 1 | | | 1 |
+| Message buffer | 12 | | 1 | | | | |
 
 (The kernel's USB and WiFi service tasks also use a few of these.)

@@ -1,0 +1,72 @@
+#ifndef ROBOT_MODEL_H
+#define ROBOT_MODEL_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "subsystem4/terrain.h"
+
+/* One bit per owner. A network/terrain measurement fault alone is noncritical.
+ * Stop latches are separate: clearing live sensor status cannot clear a stop. */
+enum {
+    ROBOT_FAULT_NETWORK = 1u << 0,
+    ROBOT_FAULT_MOTOR   = 1u << 1,
+    ROBOT_FAULT_LINE    = 1u << 2,
+    ROBOT_FAULT_TERRAIN = 1u << 3,
+    ROBOT_FAULT_RANGE   = 1u << 4,
+    ROBOT_FAULT_SYSTEM  = 1u << 5
+};
+enum {
+    ROBOT_INITIALISING, ROBOT_DISARMED, ROBOT_FOLLOWING,
+    ROBOT_LINE_WAIT, ROBOT_OBSTACLE_HOLD, ROBOT_FAULT_STOP
+};
+enum { ROBOT_LINE_INIT, ROBOT_LINE_FOUND, ROBOT_LINE_LOST,
+       ROBOT_LINE_AMBIGUOUS, ROBOT_LINE_FAULT };
+enum { ROBOT_RANGE_INIT, ROBOT_RANGE_CLEAR, ROBOT_RANGE_BLOCKED, ROBOT_RANGE_FAULT };
+
+typedef struct {
+    uint32_t timestamp_ms;
+    uint16_t raw[3]; /* left/centre/right ADC codes */
+    int16_t error;   /* -1000 left .. +1000 right, not a motor command */
+    uint8_t state;
+} RobotLine;
+
+typedef struct {
+    uint32_t timestamp_ms;
+    uint16_t distance_cm; /* 0 invalid; 511 echo beyond max range (Tribunal CR1) */
+    uint8_t state, error;
+} RobotRange;
+
+typedef struct {
+    uint32_t timestamp_ms;
+    int32_t distance_mm; /* only meaningful when measured_valid */
+    int16_t speed_mm_s;
+    int8_t left_duty, right_duty;
+    bool measured_valid; /* false until encoder capture + calibration exists */
+} RobotMotor;
+
+typedef struct {
+    RobotLine line;
+    RobotRange range;
+    RobotMotor motor;
+    TerrainTelemetry terrain;
+    uint32_t motor_gap_max_ms, motor_missed_deadlines;
+    uint8_t mode, faults, stop_latched;
+} RobotSnapshot;
+
+typedef struct {
+    uint32_t ready_since, lost_since;
+    bool ready_pending, lost_pending, started, obstacle;
+    uint8_t latched;
+} RobotControl;
+
+typedef struct {
+    int8_t left_duty, right_duty;
+    uint8_t mode, stop_causes;
+} RobotDecision;
+
+/* Pure policy; no RTOS, hardware, network or shared state. */
+RobotDecision robot_control_step(RobotControl *control, const RobotSnapshot *input,
+                                uint32_t now_ms, bool drive_enabled);
+uint8_t robot_line_classify(const uint16_t raw[3], const uint16_t white[3],
+                            const uint16_t black[3], int16_t *error);
+#endif

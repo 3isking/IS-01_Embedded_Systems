@@ -1,6 +1,6 @@
 # Subsystem 1 — test log
 
-**Subsystem:** LED heartbeat (example)  ·  **Student ID:** <student ID>  ·  **Code:** `app_program/subsystem1/`
+**Subsystem:** WiFi/MQTT telemetry  ·  **Student ID:** 2500299  ·  **Code:** `app_program/subsystem1/`
 
 See `testing/README.md` for how to run tests and record results.
 
@@ -10,9 +10,12 @@ Define a test here before running it. Test IDs never change.
 
 | ID | What is tested | Requirement / interface | Method | Steps / how | Expected result |
 |---|---|---|---|---|---|
-| S1-U01 | cyclic handler is running | | auto | `subsystem1_test.c` | `[TEST] S1-U01 PASS` |
-| S1-U02 | LED task sleeps between ticks (not busy) | | auto | `subsystem1_test.c` | `[TEST] S1-U02 PASS` |
-| S1-U03 | LED on GP19 toggles every 250 ms | | manual | 1. Flash normal image. 2. Watch LED / measure with scope. | 2 Hz blink, 50 % duty |
+| S1-T01 | status snapshot formats as JSON | IF-R6 | auto | `subsystem1_test.c` | `[TEST] S1-T01 PASS` |
+| S1-T02 | undersized buffer rejected (no overflow) | IF-R6 | auto | `subsystem1_test.c` | `[TEST] S1-T02 PASS` |
+| S1-T03 | bounded event queue delivers an event | IF-R6 | auto | `subsystem1_test.c` | `[TEST] S1-T03 PASS` |
+| S1-M01 | ≥5 Hz delivery, sequence gaps logged | FR11, A1 | manual | `NET=lwip MQTT=1`; subscribe `robot/IS01/telemetry` 30 min | ≥5 msg/s while connected |
+
+Template test IDs (S1-U0x) are retired with the example code.
 
 *Method:* **auto** = `TEST_CHECK` in code, result printed on the console;
 **manual** = a person observes the result (LED, scope, meter, phone app…).

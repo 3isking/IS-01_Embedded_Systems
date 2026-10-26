@@ -10,6 +10,8 @@
  *	polling that task already does for DHCP and TCP -- nothing extra runs
  *	on any other task or core.
  *
+ *	Integration: publish-only telemetry; inbound subscriptions are disabled.
+ *
  *	This file does not include tk/tkernel.h or any pico-sdk/cyw43 header
  *	(unlike cyw43_utk.c and sys_arch.c), so it isn't subject to either
  *	file's size_t workaround -- tm/tmonitor.h alone is namespace-safe here.
@@ -33,77 +35,12 @@
 #define TOPIC_TELEM             "robot/IS01/telemetry"
 #define TOPIC_EVENT             "robot/IS01/event"
 
-/* Inbound message staging. A publish arrives as one topic callback followed by
- * one or more data callbacks, so the topic has to be kept until the fragment
- * carrying MQTT_DATA_FLAG_LAST shows up. Both buffers are sized well past the
- * heartbeat this demo publishes; anything longer is truncated and flagged
- * rather than being allowed to run off the end. */
-#define MQTT_UTK_RX_TOPIC_MAX   64
-#define MQTT_UTK_RX_DATA_MAX    128
-
 static mqtt_client_t	*client;
 static ip_addr_t	broker_addr;
 static u8_t		connecting;
 
-static char		rx_topic[MQTT_UTK_RX_TOPIC_MAX];
-static UB		rx_data[MQTT_UTK_RX_DATA_MAX];
-static u16_t		rx_len;
-static u8_t		rx_truncated;
-
 static void heartbeat_timeout(void *arg);
 static void telem_timeout(void *arg);
-
-/* mqtt.c NUL-terminates the topic before handing it over, but it is only
- * valid for the duration of this call -- copy it out. */
-static void incoming_publish_cb(void *arg, const char *topic, u32_t tot_len)
-{
-	u32_t	i;
-
-	(void)arg;
-	(void)tot_len;
-
-	for(i = 0; i < (MQTT_UTK_RX_TOPIC_MAX - 1) && topic[i] != '\0'; i++) {
-		rx_topic[i] = topic[i];
-	}
-	rx_topic[i] = '\0';
-
-	rx_len = 0;
-	rx_truncated = 0;
-}
-
-static void incoming_data_cb(void *arg, const u8_t *data, u16_t len, u8_t flags)
-{
-	u16_t	i;
-
-	(void)arg;
-
-	for(i = 0; i < len; i++) {
-		if(rx_len < (MQTT_UTK_RX_DATA_MAX - 1)) {
-			/* The console is a terminal -- keep raw bytes from a
-			 * payload this demo did not publish from scrambling it. */
-			UB c = data[i];
-			rx_data[rx_len++] = (c >= 0x20 && c < 0x7f)? c: '.';
-		} else {
-			rx_truncated = 1;
-		}
-	}
-
-	if((flags & MQTT_DATA_FLAG_LAST) != 0) {
-		rx_data[rx_len] = '\0';
-		tm_printf((UB*)"mqtt: RX [%s] \"%s\"%s\n", rx_topic, rx_data,
-			  rx_truncated? " (truncated)": "");
-	}
-}
-
-static void subscribe_done_cb(void *arg, err_t result)
-{
-	(void)arg;
-	if(result == ERR_OK) {
-		tm_printf((UB*)"mqtt: subscribed to " MQTT_TOPIC "\n");
-	} else {
-		tm_printf((UB*)"mqtt: subscribe failed, err=%d\n", (int)result);
-	}
-}
 
 static void publish_done_cb(void *arg, err_t result)
 {
@@ -140,12 +77,13 @@ static void heartbeat_timeout(void *arg)
  * this file still needs no tk/tkernel.h. Re-arms itself like the heartbeat. */
 static void telem_timeout(void *arg)
 {
-	char	buf[160];
+	char	buf[TELEM_JSON_MAX];
 	int	len;
 	int	n = 0;
 
 	(void)arg;
 
+	telem_net_connected(mqtt_client_is_connected(client));
 	if(mqtt_client_is_connected(client)) {
 		len = telem_net_status_json(buf, (int)sizeof(buf));
 		if(len > 0) {
@@ -178,8 +116,6 @@ static void connection_cb(mqtt_client_t *c, void *arg, mqtt_connection_status_t 
 	(void)arg;
 
 	if(status == MQTT_CONNECT_ACCEPTED) {
-		err_t	err;
-
 		/* No longer *connecting* -- clear the guard so that if this
 		 * connection later drops, the poll loop's mqtt_utk_start() call
 		 * is allowed to reconnect. Leaving it set would wedge the client
@@ -188,21 +124,9 @@ static void connection_cb(mqtt_client_t *c, void *arg, mqtt_connection_status_t 
 
 		tm_printf((UB*)"mqtt: connected to " MQTT_BROKER_IP "\n");
 
-		/* Subscribe to the same topic this client publishes to, so every
-		 * heartbeat comes back from the broker and is printed by
-		 * incoming_data_cb(). A matching RX for each TX is end-to-end
-		 * proof of the round trip without needing mosquitto_sub on the
-		 * broker host. Callbacks must be registered before subscribing,
-		 * or the first delivery has nowhere to go. */
-		mqtt_set_inpub_callback(client, incoming_publish_cb,
-					incoming_data_cb, NULL);
-
-		err = mqtt_subscribe(client, MQTT_TOPIC, 0 /* qos */,
-				     subscribe_done_cb, NULL);
-		if(err != ERR_OK) {
-			tm_printf((UB*)"mqtt: mqtt_subscribe() failed, err=%d\n",
-				  (int)err);
-		}
+		/* Outbound only (FR1/A3): no subscription, so no MQTT message can
+		 * become a navigation or steering command during a run. */
+		telem_net_connected(1);
 
 		/* Drop any chain left over from a previous connection before
 		 * arming a new one. Each reconnect would otherwise add another
@@ -220,6 +144,7 @@ static void connection_cb(mqtt_client_t *c, void *arg, mqtt_connection_status_t 
 		 * retry itself, so do that here -- on a delay, so a broker
 		 * that keeps rejecting (e.g. bad client ID) can't turn this
 		 * into a tight reconnect loop. */
+		telem_net_connected(0);
 		tm_printf((UB*)"mqtt: connection status %d, retrying in %ds\n",
 			  (int)status, MQTT_UTK_RETRY_MS / 1000);
 		sys_timeout(MQTT_UTK_RETRY_MS, retry_timeout, NULL);

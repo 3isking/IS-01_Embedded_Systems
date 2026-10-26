@@ -4,6 +4,15 @@ Owner: Buddy 5 (2500338). Code: `app_program/subsystem5/`. Only subsystem 5 writ
 Pins and tunable settings: `app_program/subsystem5/s5_config.h`.
 Include `"../subsystem5/subsystem5.h"` to use them.
 
+## Integrated robot (branch RobotIntegration)
+
+- Pins: Robo Pico **GP6 Trig / GP7 Echo**, servo GP15 (`s5_config.h` section 1, checked against `robot_config.h`); Echo via the 10k/15k divider.
+- Every published reading also goes to RobotState (`robot_publish_range`). After launch,
+  BLOCKED, FAULT, or range data older than 250 ms (a run of bad echoes) latches a stop
+  in Motor Control until local reset. A single bad echo is held, never treated as clear.
+- Beep disabled (`S5_BEEP 0` in `s5_config.h`): the report baseline has no buzzer.
+- Servo scan and width/clearance estimate (FR8) are implemented (`scan.c`, IF-S5-03) and run while BLOCKED. During a scan the range data is not refreshed, so Motor Control's 250 ms age check keeps the car stopped. Bypass motion and line reacquisition (FR9-FR10) are **not implemented** (they need Motor Control's motion interface).
+
 ## What subsystem 5 provides
 
 ### IF-S5-01 `flg_obstacle` — event flag (stop decision)

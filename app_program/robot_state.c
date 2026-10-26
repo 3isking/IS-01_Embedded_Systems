@@ -1,0 +1,129 @@
+#include "robot_state.h"
+
+static ID state_mutex, stop_flag;
+static volatile ID motor_task_id;
+static volatile BOOL armed; /* sensor-triggered latches apply only once running */
+static RobotSnapshot state;
+
+UW robot_now_ms(void)
+{
+    SYSTIM now;
+    tk_get_otm(&now);
+    return now.lo;
+}
+
+void robot_wait_period(UW start, UW period, BOOL interruptible)
+{
+    UW elapsed = robot_now_ms() - start;
+    UW remaining = elapsed < period ? period - elapsed : 0;
+    /* The kernel adds a tick to relative delays. Never request zero (no yield). */
+    UW delay = remaining > CNF_TIMER_PERIOD ? remaining - CNF_TIMER_PERIOD : 1;
+    if (interruptible) {
+        tk_slp_tsk(delay);     /* stop requests wake the motor task early */
+        tk_can_wup(TSK_SELF);  /* stop is latched in a flag; drop queued wakeups */
+    } else tk_dly_tsk(delay);
+}
+
+ER robot_state_init(void)
+{
+    T_CMTX m = {0};
+    T_CFLG f = {0};
+    m.mtxatr = TA_INHERIT;
+    state = (RobotSnapshot){.mode = ROBOT_INITIALISING,
+        .faults = ROBOT_FAULT_NETWORK | ROBOT_FAULT_TERRAIN};
+    f.flgatr = TA_TFIFO | TA_WMUL;
+    stop_flag = tk_cre_flg(&f);
+    if (stop_flag < E_OK) return stop_flag;
+    state_mutex = tk_cre_mtx(&m);
+    return state_mutex < E_OK ? state_mutex : E_OK;
+}
+
+void robot_set_motor_task(ID tid) { motor_task_id = tid; }
+void robot_set_armed(void) { armed = TRUE; }
+
+void robot_request_stop(UB cause)
+{
+    if (stop_flag > 0) tk_set_flg(stop_flag, cause);
+    ID tid = motor_task_id;
+    if (tid > 0 && tid != tk_get_tid()) tk_wup_tsk(tid);
+}
+
+static ER lock_state(void)
+{
+    return state_mutex > 0 ? tk_loc_mtx(state_mutex, TMO_POL) : E_OBJ;
+}
+static void fault(UB mask, BOOL bad)
+{
+    /* Only called while Mstate is held. Never overwrite another owner's bit. */
+    state.faults = (state.faults & ~mask) | (bad ? mask : 0);
+}
+ER robot_snapshot(RobotSnapshot *out)
+{
+    if (!out) return E_PAR;
+    ER er = lock_state();
+    if (er < E_OK) return er;
+    *out = state;
+    tk_unl_mtx(state_mutex);
+    T_RFLG flags;
+    er = tk_ref_flg(stop_flag, &flags);
+    if (er < E_OK) return er;
+    out->stop_latched = (UB)flags.flgptn;
+    return E_OK;
+}
+ER robot_publish_line(const RobotLine *line)
+{
+    if (!line) return E_PAR;
+    if (armed && line->state == ROBOT_LINE_FAULT) robot_request_stop(ROBOT_FAULT_LINE);
+    ER er = lock_state();
+    if (er < E_OK) return er; /* old timestamp ages out; never block acquisition */
+    state.line = *line;
+    fault(ROBOT_FAULT_LINE, line->state == ROBOT_LINE_FAULT ||
+                           line->state == ROBOT_LINE_AMBIGUOUS);
+    tk_unl_mtx(state_mutex);
+    return E_OK;
+}
+ER robot_publish_range(const RobotRange *range)
+{
+    if (!range) return E_PAR;
+    /* Wake/latch immediately once running. Before launch, motor control's
+     * readiness check simply refuses to start (e.g. hand near sensor). */
+    if (armed && (range->error || !range->distance_cm ||
+                  range->state == ROBOT_RANGE_BLOCKED ||
+                  range->state == ROBOT_RANGE_FAULT))
+        robot_request_stop(ROBOT_FAULT_RANGE);
+    ER er = lock_state();
+    if (er < E_OK) return er;
+    state.range = *range;
+    fault(ROBOT_FAULT_RANGE, range->error || !range->distance_cm ||
+                            range->state == ROBOT_RANGE_FAULT);
+    tk_unl_mtx(state_mutex);
+    return E_OK;
+}
+ER robot_publish_terrain(const TerrainTelemetry *terrain)
+{
+    if (!terrain) return E_PAR;
+    ER er = lock_state();
+    if (er < E_OK) return er;
+    state.terrain = *terrain;
+    fault(ROBOT_FAULT_TERRAIN, !(terrain->flags & TERRAIN_VALID));
+    tk_unl_mtx(state_mutex);
+    return E_OK;
+}
+ER robot_publish_motor(const RobotMotor *motor, UB mode, UW max_gap, UW misses)
+{
+    if (!motor) return E_PAR;
+    ER er = lock_state();
+    if (er < E_OK) return er;
+    state.motor = *motor;
+    state.mode = mode;
+    state.motor_gap_max_ms = max_gap;
+    state.motor_missed_deadlines = misses;
+    tk_unl_mtx(state_mutex);
+    return E_OK;
+}
+void robot_network_status(BOOL connected)
+{
+    if (lock_state() < E_OK) return;
+    fault(ROBOT_FAULT_NETWORK, !connected);
+    tk_unl_mtx(state_mutex);
+}

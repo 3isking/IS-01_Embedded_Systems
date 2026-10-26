@@ -5,7 +5,7 @@ Ported from `INF2004/Proj/blink`; the original project is unchanged.
 | Original | Here |
 |---|---|
 | `terrain.c`, `terrain.h` | Copied unchanged: calibration, filtering, state machine, height estimation |
-| `terrain_io.c`, `terrain_io.h` | Copied unchanged: fake motor telemetry and a no-op output hook |
+| `terrain_io.c`, `terrain_io.h` | Integrated: reads measured odometry from RobotState, publishes terrain status. The blink fake odometry moved to `testing/subsystem4/terrain_io_fake.c` (host tests only) |
 | `main.c` | `main.c`: kernel startup hooks and task, monotonic kernel time, task delays and `tm_printf` |
 | `lsm303d.c`, `lsm303d.h` | `drv_lsm303d.c/.h`: local RP2040 I2C1 driver, no Pico SDK runtime |
 | `tests/test_terrain.c` | `testing/subsystem4/test_terrain.c`: host regression tests |
@@ -17,16 +17,10 @@ The existing `app_main.c` calls `subsystem4_init()` and `subsystem4_start()`
 and starts the private `terrain_task`, returning creation/start errors to the
 caller and deleting the dormant task if starting fails.
 
-The task retains the original `blink/main.c` startup sequence: wait 2 seconds,
-initialize terrain and simulated motor state, then retry sensor initialization,
-calibrate and sample. The init hook intentionally does not delay or touch I2C,
-so it cannot hold up other subsystems during the kernel's initialization phase.
-Terrain runs at priority 18. The monitor template, alarm, summary buffer and
-LED pause/resume behavior have been removed. S3's example consumer no longer
-sends monitor messages; its sample/statistics processing remains intact.
-The redundant `subsystem4.c`, `subsystem4.h` and `task_terrain.c` files have been
-replaced by this single `main.c`. `subsystem4_test.c` contains terrain tests,
-not the old monitor tests.
+In the integrated robot the task samples at 50 Hz, publishes every result
+to RobotState, and never drives motors or starts fake travel. Height is valid
+only with measured encoder odometry, which is not implemented yet, so terrain
+output stays flagged invalid (fault bit 8) and is treated as non-critical.
 
 ## Wiring and behavior
 
@@ -35,10 +29,10 @@ not the old monitor tests.
 - Preserve the original breakout's I2C-mode wiring. This code targets **LSM303D**,
   not LSM303DLHC: check your actual chip if register reads fail.
 - Mount +X forward, +Y left, +Z up. Hold level and still during calibration.
-- Travel is **SIMULATED** at 100 mm/s after calibration. No real motor is driven;
-  reported height is a bench demonstration, not a real odometry measurement.
-- `buddy2_read_telemetry()` and `terrain_write_telemetry()` remain the original
-  integration seams; the latter does not yet publish to other subsystems.
+- The driver checks WHO_AM_I = 0x49 (LSM303D) before configuring anything. A
+  GY-511/LSM303DLHC (as named in the report) is rejected, not misprogrammed.
+- No simulation in firmware. `buddy2_read_telemetry()` returns false until the
+  motor subsystem reports `measured_valid` odometry.
 - Only `terrain_task` may access this driver. Keep `DEVCNF_USE_IIC=0` so the
   kernel I2C driver cannot also own I2C1. Other pins/peripherals are untouched.
 - I2C runs at 100 kHz, with a 20 ms transaction timeout and 1 s retry interval.
