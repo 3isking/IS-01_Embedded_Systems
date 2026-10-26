@@ -19,7 +19,7 @@ subsystem, ask its owner or open a pull request for them to review.
 |---|---|---|---|---|---|
 | 1 | *example:* LED heartbeat on GP19 | | | `app_program/subsystem1/` | `testing/subsystem1/` |
 | 2 | *example:* Producer: makes a sample every 300 ms | | | `app_program/subsystem2/` | `testing/subsystem2/` |
-| 3 | *example:* Consumer: collects samples into statistics | | | `app_program/subsystem3/` | `testing/subsystem3/` |
+| 3 | Line sensors and consumer statistics | | | `app_program/subsystem3/` | `testing/subsystem3/` |
 | 4 | LSM303D terrain sensing (simulated odometry) | | | `app_program/subsystem4/` | `testing/subsystem4/` |
 | 5 | | | | `app_program/subsystem5/` | `testing/subsystem5/` |
 
@@ -71,9 +71,9 @@ fixed.
 | GP20 | | |
 | GP21 | | |
 | GP22 | | |
-| GP26 | | (ADC0 capable) |
-| GP27 | | (ADC1 capable) |
-| GP28 | | (ADC2 capable) |
+| GP26 | S3 | left line sensor (ADC0) |
+| GP27 | S3 | right line sensor (ADC1) |
+| GP28 | S3 | Barcode reader (ADC2) |
 
 ## 3. Peripherals
 
@@ -110,7 +110,7 @@ the drivers have no locking to stop it.
 | I2C1 | S4 | `terrain_task` (local polled driver; kernel I2C stays disabled) | GP2 SDA, GP3 SCL |
 | SPI0 | | | |
 | SPI1 | | | |
-| ADC | | | GP26–GP28 |
+| ADC | S3 | `line_sensors` task (Pico SDK FIFO IRQ) | GP26–GP27 |
 | PWM slices (list) | | | |
 | WiFi radio, TCP/IP, MQTT | *kernel* | `cyw43_utk_task` (built in) | GP23–25, GP29 |
 
@@ -148,7 +148,7 @@ change it only by team agreement. Write down every task you create.
 |---|---|---|
 | 1 | 12–13 | *example:* led_task – 12 – any |
 | 2 | 14–15 | *example:* producer_task – 14 – core 1 |
-| 3 | 16–17 | *example:* consumer_task – 16 – core 0 |
+| 3 | 16–17 | consumer_task – 16 – core 0; line_sensors – 17 – core 0 |
 | 4 | 18–19 | terrain_task – 18 – any |
 | 5 | 20–21 | |
 

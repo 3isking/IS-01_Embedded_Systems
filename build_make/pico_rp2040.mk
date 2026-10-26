@@ -135,8 +135,8 @@ $(error $(GCC) not found. Add your Arm GNU Toolchain 'bin' folder to PATH, e.g. 
 endif
 endif
 
-# The USB console and the radio take sources from the Pico C SDK.  Its location
-# must come from the environment (export PICO_SDK_PATH=...) or the command line.
+# The line-sensor ADC driver, USB console, and radio use sources from the Pico
+# C SDK. Its location must come from the environment or the command line.
 ifneq ($(MAKECMDGOALS),clean)
 ifneq ($(CONSOLE)$(WIFI),uartnone)
 ifeq ($(strip $(PICO_SDK_PATH)),)
@@ -177,6 +177,45 @@ LFLAGS := -mcpu=cortex-m0plus -mthumb -ffreestanding \
 
 LNKFILE := "../etc/linker/pico_rp2040/tkernel_map.ld"
 
+PICO_SDK_COMMON_INCLUDES := \
+    -I"$(PICO_SDK_PATH)/src/common/pico_base_headers/include" \
+    -I"$(PICO_SDK_PATH)/src/rp2040/pico_platform/include" \
+    -I"$(PICO_SDK_PATH)/src/rp2_common/pico_platform_compiler/include" \
+    -I"$(PICO_SDK_PATH)/src/rp2_common/pico_platform_sections/include" \
+    -I"$(PICO_SDK_PATH)/src/rp2_common/pico_platform_panic/include" \
+    -I"$(PICO_SDK_PATH)/src/rp2_common/pico_platform_common/include" \
+    -I"$(PICO_SDK_PATH)/src/rp2_common/hardware_adc/include" \
+    -I"$(PICO_SDK_PATH)/src/rp2_common/hardware_gpio/include" \
+    -I"$(PICO_SDK_PATH)/src/rp2_common/hardware_claim/include" \
+    -I"$(PICO_SDK_PATH)/src/rp2_common/hardware_irq/include" \
+    -I"$(PICO_SDK_PATH)/src/rp2_common/hardware_resets/include" \
+    -I"$(PICO_SDK_PATH)/src/rp2_common/hardware_sync/include" \
+    -I"$(PICO_SDK_PATH)/src/rp2_common/hardware_sync_spin_lock/include" \
+    -I"$(PICO_SDK_PATH)/src/rp2_common/hardware_base/include" \
+    -I"$(PICO_SDK_PATH)/src/rp2_common/hardware_structs/include" \
+    -I"$(PICO_SDK_PATH)/src/rp2040/hardware_regs/include" \
+    -I"$(PICO_SDK_PATH)/src/rp2040/hardware_structs/include"
+
+CFLAGS += -DPICO_RP2040=1 $(PICO_SDK_COMMON_INCLUDES)
+
+ADC_SDK_DIR := $(PICO_SDK_PATH)/src/rp2_common
+ADC_SDK_OBJS := ./mtkernel_3/pico_sdk/hardware_adc/adc.o
+ifeq ($(WIFI),none)
+ADC_SDK_OBJS += ./mtkernel_3/pico_sdk/hardware_gpio/gpio.o
+endif
+OBJS += $(ADC_SDK_OBJS)
+C_DEPS += $(ADC_SDK_OBJS:.o=.d)
+
+mtkernel_3/pico_sdk/hardware_adc/%.o: $(ADC_SDK_DIR)/hardware_adc/%.c
+	@echo 'Building Pico SDK ADC file: $<'
+	@mkdir -p "$(@D)"
+	$(GCC) $(CFLAGS) -D$(TARGET) $(INCPATH) -MF"$(@:%.o=%.d)" -MT"$(@)" -c -o "$@" "$<"
+
+mtkernel_3/pico_sdk/hardware_gpio/%.o: $(ADC_SDK_DIR)/hardware_gpio/%.c
+	@echo 'Building Pico SDK GPIO file: $<'
+	@mkdir -p "$(@D)"
+	$(GCC) $(CFLAGS) -D$(TARGET) $(INCPATH) -MF"$(@:%.o=%.d)" -MT"$(@)" -c -o "$@" "$<"
+
 # Applied here, after CFLAGS/ASFLAGS are assigned with ':=', which would
 # otherwise discard anything appended above.
 ifeq ($(SMP),1)
@@ -197,10 +236,9 @@ endif
 #   CONSOLE=uart                UART0 only, no TinyUSB dependency.
 #
 # usb_cdc pulls seven TinyUSB sources and a set of pico-sdk headers from
-# PICO_SDK_PATH.  Only headers and those sources are used; the port does not
-# link the pico-sdk runtime, and lib/libtm/sysdepend/pico_rp2040/usb/
-# usb_sdk_compat.c supplies the few SDK hooks TinyUSB calls, mapped onto
-# micro T-Kernel's tk_def_int().
+# PICO_SDK_PATH. The ADC/GPIO drivers also compile selected SDK sources; the
+# full SDK runtime is not linked. Compatibility hooks map IRQ registration
+# onto micro T-Kernel's tk_def_int().
 ################################################################################
 
 ################################################################################

@@ -15,7 +15,7 @@ You need two separate things:
 
 | What | Why | Where it comes from |
 |---|---|---|
-| **Pico C SDK** | USB and WiFi driver source code | `git clone` (step 1.2) |
+| **Pico C SDK** | Line-sensor ADC, USB, and WiFi support | `git clone` (step 1.2) |
 | **Arm GNU Toolchain** (`arm-none-eabi-gcc`) | the compiler | a separate download (step 1.3) |
 
 > ⚠️ **The SDK does NOT include the compiler.** You must install the compiler
@@ -134,13 +134,21 @@ subfolders, is compiled automatically.
   every subsystem's `subsystemN_init()` (create kernel objects), then every
   `subsystemN_start()` (start tasks). Read its comments first.
 - **One folder per student:** `app_program/subsystem1/` … `subsystem5/`.
-  Subsystems 1–4 hold a working example, one task each (LED, producer,
-  consumer, monitor). Together they use the main micro T-Kernel APIs and
-  pass data between subsystems. Subsystem 5 is an empty template.
+  Subsystems 1–4 hold working examples (LED, producer, consumer/line sensors,
+  monitor). Together they use the main micro T-Kernel APIs and pass data
+  between subsystems. Subsystem 5 is an empty template.
   Replace the examples with your own subsystems.
 - `subsystemN.h` is that subsystem's public interface: the object IDs and
   data formats the other subsystems may use.
 - `app.h` holds the definitions shared by the whole team.
+- Subsystem 3 owns GP26/GP27 and the ADC FIFO interrupt. On boot it asks for
+  white and black calibration surfaces. A task can include
+  `subsystem3/line_sensors.h` and call `line_sensors_get_instructions()` to
+  retrieve zero, one, or two pending steering codes without polling the ADC.
+  The function returns `E_TMOUT` when no code is pending; use
+  `LINE_SENSORS_STEER_LEFT_INST` and `LINE_SENSORS_STEER_RIGHT_INST` to
+  identify returned codes. The kernel ADC device driver is disabled because
+  it shares the same peripheral and interrupt.
 - **Drivers go in your subsystem folder too**, as a `drv_<name>.c` /
   `drv_<name>.h` pair, e.g. `subsystem2/drv_ultrasonic.c`. They are compiled
   automatically. Do not add drivers under `device/`: that folder holds the
@@ -170,7 +178,7 @@ after `make`. They can be combined in any order:
 ```sh
 make -j8                          # defaults: SMP=1 CONSOLE=usb_cdc WIFI=cyw43 TEST=0 CRASH_REPORT=0
 make SMP=0 -j8                    # single-core build
-make CONSOLE=uart WIFI=none -j8   # no USB console, radio off (no Pico SDK needed)
+make CONSOLE=uart WIFI=none -j8   # no USB console or radio (SDK still needed for ADC)
 make TEST=1 -j8                   # firmware with the subsystem self-tests
 make CRASH_REPORT=1 -j8           # also see crash reports, on GP0/GP1 (uses those pins)
 ```
