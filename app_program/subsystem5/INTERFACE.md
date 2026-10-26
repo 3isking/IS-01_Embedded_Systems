@@ -3,6 +3,15 @@
 Owner: Buddy 5 (2500338). Code: `app_program/subsystem5/`. Only subsystem 5 writes these objects.
 Include `"../subsystem5/subsystem5.h"` to use them.
 
+## Integrated robot (branch RobotIntegration)
+
+- Pins: Robo Pico **GP6 Trig / GP7 Echo** (`S5_BOARD_MAKER_PI_PICO 0`); Echo via the 10k/15k divider.
+- Every published reading also goes to RobotState (`robot_publish_range`). After launch,
+  BLOCKED, FAULT, or range data older than 250 ms (a run of bad echoes) latches a stop
+  in Motor Control until local reset. A single bad echo is held, never treated as clear.
+- Beep disabled (`S5_BEEP 0`): the report baseline has no buzzer.
+- Servo scan, width estimate and bypass (FR8-FR10) are **not implemented**.
+
 ## What subsystem 5 provides
 
 ### IF-S5-01 `flg_obstacle` — event flag (stop decision)

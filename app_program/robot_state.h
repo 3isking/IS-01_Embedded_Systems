@@ -1,0 +1,18 @@
+#ifndef ROBOT_STATE_H
+#define ROBOT_STATE_H
+#include "app.h"
+#include "robot_model.h"
+
+ER robot_state_init(void);
+ER robot_snapshot(RobotSnapshot *out); /* TMO_POL; caller must handle failure */
+UW robot_now_ms(void);                /* common monotonic 32-bit clock */
+void robot_wait_period(UW start_ms, UW period_ms, BOOL interruptible);
+void robot_set_motor_task(ID tid);
+void robot_set_armed(void);           /* motor task, once launch conditions pass */
+void robot_request_stop(UB cause);    /* latched independent of snapshot mutex */
+ER robot_publish_line(const RobotLine *line);
+ER robot_publish_range(const RobotRange *range);
+ER robot_publish_terrain(const TerrainTelemetry *terrain);
+ER robot_publish_motor(const RobotMotor *motor, UB mode, UW max_gap, UW misses);
+void robot_network_status(BOOL connected); /* network owns ONLY its fault bit */
+#endif

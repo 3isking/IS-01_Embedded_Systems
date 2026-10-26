@@ -4,7 +4,7 @@
 #include <math.h>
 #include <stdio.h>
 #include "terrain.h"
-#include "terrain_io.h"
+#include "terrain_io_fake.h"
 
 static uint32_t clock_ms;
 static float distance_mm;

@@ -1,7 +1,11 @@
 /* Motor prototype ported to the repository BSP and micro T-Kernel. */
+/* libm defines the compiler's size_t; suppress the kernel's conflicting one. */
+#define PROHIBIT_DEF_SIZE_T
+#include <math.h>
 #include "subsystem2.h"
 #include "motor_config.h"
-#include <math.h>
+#include "../robot_config.h"
+#include "../robot_state.h"
 
 #if USE_PTMR
 #error "Motor PWM slices require USE_PTMR=0 (physical timers share PWM)"
@@ -13,6 +17,14 @@ _Static_assert(LEFT_MOTOR_A == 8 && LEFT_MOTOR_B == 9 &&
                "Motor pin changes require reviewing PWM slice ownership");
 
 static ID motor_mutex;
+static ID motor_owner;
+
+bool motor_claim_owner(void) {
+    if (motor_owner > 0) return motor_owner == tk_get_tid();
+    motor_owner = tk_get_tid(); /* called only by the one motor task at startup */
+    return true;
+}
+static bool owner_call(void) { return motor_owner > 0 && tk_get_tid() == motor_owner; }
 static uint64_t time_us_64(void) {
     SYSTIM now;
     tk_get_otm(&now);
@@ -86,6 +98,13 @@ static bool motor_init_locked(void) {
         (RIGHT_FORWARD_POLARITY != 1 && RIGHT_FORWARD_POLARITY != -1) ||
         !isfinite(MAX_DUTY_PERCENT) || MAX_DUTY_PERCENT <= 0.0f ||
         MAX_DUTY_PERCENT > 100.0f) return reject_command();
+    /* Release (never reset) the shared PWM block, without relying on the
+     * optional buzzer to do it. Use atomic CLEAR to avoid SMP reset races. */
+    out_w(RESETS_RESET + 0x3000u, RESETS_RESET_PWM);
+    unsigned retries = 100000;
+    while (!(in_w(RESETS_RESET_DONE) & RESETS_RESET_PWM)) {
+        if (--retries == 0) return reject_command();
+    }
     /* Own slices 4 and 5 only; never reset the shared PWM peripheral. */
     for (UINT i = 0; i < 4; i += 2) {
         UW base = PWM_BASE + (pins[i] / 2u) * 0x14u;
@@ -118,6 +137,9 @@ static void motor_update_locked(void) {
 static bool motor_set_wheel_duty_locked(float left_percent, float right_percent) {
     motor_update_locked();
     if (motor_status == MOTOR_FAULT) return false;
+#if !ROBOT_DRIVE_ENABLE || APP_TEST
+    if (left_percent != 0.0f || right_percent != 0.0f) return reject_command();
+#endif
     if (!initialized || !isfinite(left_percent) || !isfinite(right_percent) ||
         fabsf(left_percent) > MAX_DUTY_PERCENT ||
         fabsf(right_percent) > MAX_DUTY_PERCENT) return reject_command();
@@ -215,12 +237,19 @@ static motor_feedback_t motor_get_feedback_locked(void) {
 
 /* Public entry points: one lock protects PWM and all software state. */
 void motor_stop(void) {
-    if (motor_mutex <= 0 || tk_loc_mtx(motor_mutex, TMO_FEVR) < E_OK) { return; }
+    if (!owner_call()) { robot_request_stop(ROBOT_FAULT_MOTOR); return; }
+    /* Safety output never waits for a feedback reader holding the mutex. */
+    if (initialized) {
+        pwm_set_both_levels(pwm_gpio_to_slice_num(LEFT_MOTOR_A), 0, 0);
+        pwm_set_both_levels(pwm_gpio_to_slice_num(RIGHT_MOTOR_A), 0, 0);
+    }
+    if (motor_mutex <= 0 || tk_loc_mtx(motor_mutex, TMO_POL) < E_OK) { return; }
     motor_stop_locked();
     tk_unl_mtx(motor_mutex);
 }
 
 bool motor_init(void) {
+    if (motor_owner > 0) return false;
     /* Startup-only API, called before subsystem tasks are started. */
     if (motor_mutex <= 0) {
         T_CMTX config = {0};
@@ -235,12 +264,14 @@ bool motor_init(void) {
 }
 
 void motor_update(void) {
-    if (motor_mutex <= 0 || tk_loc_mtx(motor_mutex, TMO_FEVR) < E_OK) { return; }
+    if (!owner_call()) return;
+    if (motor_mutex <= 0 || tk_loc_mtx(motor_mutex, TMO_POL) < E_OK) { return; }
     motor_update_locked();
     tk_unl_mtx(motor_mutex);
 }
 
 bool motor_set_wheel_duty(float left_percent, float right_percent) {
+    if (!owner_call()) return false;
     if (motor_mutex <= 0 || tk_loc_mtx(motor_mutex, TMO_FEVR) < E_OK) { return false; }
     bool result = motor_set_wheel_duty_locked(left_percent, right_percent);
     tk_unl_mtx(motor_mutex);
@@ -248,6 +279,7 @@ bool motor_set_wheel_duty(float left_percent, float right_percent) {
 }
 
 bool motor_forward(float duty_percent) {
+    if (!owner_call()) return false;
     if (motor_mutex <= 0 || tk_loc_mtx(motor_mutex, TMO_FEVR) < E_OK) { return false; }
     bool result = motor_forward_locked(duty_percent);
     tk_unl_mtx(motor_mutex);
@@ -255,6 +287,7 @@ bool motor_forward(float duty_percent) {
 }
 
 bool motor_reverse(float duty_percent) {
+    if (!owner_call()) return false;
     if (motor_mutex <= 0 || tk_loc_mtx(motor_mutex, TMO_FEVR) < E_OK) { return false; }
     bool result = motor_reverse_locked(duty_percent);
     tk_unl_mtx(motor_mutex);
@@ -262,6 +295,7 @@ bool motor_reverse(float duty_percent) {
 }
 
 bool motor_run_for(float left_percent, float right_percent, uint32_t duration_ms) {
+    if (!owner_call()) return false;
     if (motor_mutex <= 0 || tk_loc_mtx(motor_mutex, TMO_FEVR) < E_OK) { return false; }
     bool result = motor_run_for_locked(left_percent, right_percent, duration_ms);
     tk_unl_mtx(motor_mutex);
@@ -270,6 +304,7 @@ bool motor_run_for(float left_percent, float right_percent, uint32_t duration_ms
 
 bool motor_turn_for(motor_turn_direction_t direction,
                     float duty_percent, uint32_t duration_ms) {
+    if (!owner_call()) return false;
     if (motor_mutex <= 0 || tk_loc_mtx(motor_mutex, TMO_FEVR) < E_OK) { return false; }
     bool result = motor_turn_for_locked(direction, duty_percent, duration_ms);
     tk_unl_mtx(motor_mutex);
@@ -277,6 +312,7 @@ bool motor_turn_for(motor_turn_direction_t direction,
 }
 
 bool motor_straight_for(float duty_percent, uint32_t duration_ms) {
+    if (!owner_call()) return false;
     if (motor_mutex <= 0 || tk_loc_mtx(motor_mutex, TMO_FEVR) < E_OK) { return false; }
     bool result = motor_straight_for_locked(duty_percent, duration_ms);
     tk_unl_mtx(motor_mutex);
@@ -284,6 +320,7 @@ bool motor_straight_for(float duty_percent, uint32_t duration_ms) {
 }
 
 bool motor_left_for(float duty_percent, uint32_t duration_ms) {
+    if (!owner_call()) return false;
     if (motor_mutex <= 0 || tk_loc_mtx(motor_mutex, TMO_FEVR) < E_OK) { return false; }
     bool result = motor_left_for_locked(duty_percent, duration_ms);
     tk_unl_mtx(motor_mutex);
@@ -291,6 +328,7 @@ bool motor_left_for(float duty_percent, uint32_t duration_ms) {
 }
 
 bool motor_right_for(float duty_percent, uint32_t duration_ms) {
+    if (!owner_call()) return false;
     if (motor_mutex <= 0 || tk_loc_mtx(motor_mutex, TMO_FEVR) < E_OK) { return false; }
     bool result = motor_right_for_locked(duty_percent, duration_ms);
     tk_unl_mtx(motor_mutex);
@@ -298,6 +336,7 @@ bool motor_right_for(float duty_percent, uint32_t duration_ms) {
 }
 
 bool motor_u_turn_for(float duty_percent, uint32_t duration_ms) {
+    if (!owner_call()) return false;
     if (motor_mutex <= 0 || tk_loc_mtx(motor_mutex, TMO_FEVR) < E_OK) { return false; }
     bool result = motor_u_turn_for_locked(duty_percent, duration_ms);
     tk_unl_mtx(motor_mutex);
@@ -306,7 +345,6 @@ bool motor_u_turn_for(float duty_percent, uint32_t duration_ms) {
 
 motor_status_t motor_get_status(void) {
     if (motor_mutex <= 0 || tk_loc_mtx(motor_mutex, TMO_FEVR) < E_OK) { return MOTOR_FAULT; }
-    motor_update_locked();
     motor_status_t result = motor_get_status_locked();
     tk_unl_mtx(motor_mutex);
     return result;
@@ -314,7 +352,6 @@ motor_status_t motor_get_status(void) {
 
 motor_feedback_t motor_get_feedback(void) {
     if (motor_mutex <= 0 || tk_loc_mtx(motor_mutex, TMO_FEVR) < E_OK) { return (motor_feedback_t){.status = MOTOR_FAULT}; }
-    motor_update_locked();
     motor_feedback_t result = motor_get_feedback_locked();
     tk_unl_mtx(motor_mutex);
     return result;

@@ -118,6 +118,11 @@ static bool write_register(uint8_t reg, uint8_t value)
 bool lsm303d_init(void)
 {
     if (!configure_bus()) return false;
+    /* Do not program an LSM303DLHC magnetometer at the same 0x1e address.
+     * The report names DLHC; the supplied application targets LSM303D. */
+    const uint8_t who_am_i = 0x0f;
+    uint8_t identity;
+    if (!transfer(&who_am_i, 1, &identity, 1) || identity != 0x49) return false;
     return write_register(0x1f, 0x00) && /* FIFO disabled */
            write_register(0x21, 0x00) && /* +/-2 g, self-test disabled */
            write_register(0x26, 0x02) && /* preserve gravity, magnetometer off */

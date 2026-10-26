@@ -1,51 +1,61 @@
 #include "subsystem2.h"
-#include "motor_config.h"
+#include "../robot_state.h"
+#include "../robot_config.h"
+#include "../subsystem1/telemetry.h"
 
-#if ENABLE_DEMO && !APP_TEST
-// Demonstration only: service timed commands while waiting.
-static void service_for(uint32_t duration_ms) {
-    uint64_t end = time_us_64() + (uint64_t)duration_ms * 1000u;
-    while (time_us_64() < end) {
-        motor_update();
-        tk_dly_tsk(1);
-    }
-    motor_update();
-}
-#endif
-
-void motor_task(INT stacd, void *exinf) {
+void motor_task(INT stacd, void *exinf)
+{
     (void)stacd; (void)exinf;
-
-#if ENABLE_DEMO && !APP_TEST
-    // Lift wheels: after 5 seconds this starts automatically, once.
-    service_for(5000);
-    motor_run_for(40.0f, 40.0f, 1000);   // Forward for one second.
-    service_for(1000);
-    motor_straight_for(DEMO_DUTY_PERCENT, DEMO_STRAIGHT_MS);
-    service_for(DEMO_STRAIGHT_MS);
+    RobotControl control = {0};
+    UW last = robot_now_ms(), max_gap = 0, misses = 0;
+    bool commanded_motion = false, armed = false;
+    uint8_t last_mode = 0xff;
+    if (!motor_claim_owner()) {
+        robot_request_stop(ROBOT_FAULT_MOTOR);
+        tk_ext_tsk();
+    }
+    robot_set_motor_task(tk_get_tid());
     motor_stop();
-    service_for(2000); // Settling delay does not verify standstill.
-    motor_run_for(-40.0f, -40.0f, 1000); // Reverse for one second.
-    service_for(1000);
-    service_for(DEMO_SETTLE_MS);
+    for (;;) {
+        UW now = robot_now_ms(), gap = now - last;
+        last = now;
+        if (gap > max_gap) max_gap = gap;
+        if (gap > ROBOT_MOTOR_PERIOD_MS + CNF_TIMER_PERIOD) ++misses; /* >1 tick late */
+        if (commanded_motion && gap > ROBOT_CONTROL_MAX_GAP_MS)
+            robot_request_stop(ROBOT_FAULT_MOTOR);
 
-    motor_left_for(DEMO_DUTY_PERCENT, DEMO_LEFT_MS);
-    service_for(DEMO_LEFT_MS);
-    motor_stop();
-    service_for(DEMO_SETTLE_MS);
-
-    motor_right_for(DEMO_DUTY_PERCENT, DEMO_RIGHT_MS);
-    service_for(DEMO_RIGHT_MS);
-    motor_stop();
-    service_for(DEMO_SETTLE_MS);
-
-    motor_u_turn_for(DEMO_DUTY_PERCENT, DEMO_U_TURN_MS);
-    service_for(DEMO_U_TURN_MS);
-    motor_stop();
-#endif
-
-    while (true) {
-        motor_update(); // Required for timed stopping.
-        tk_dly_tsk(1);
+        RobotSnapshot snapshot;
+        RobotDecision decision = {0, 0, ROBOT_FAULT_STOP, ROBOT_FAULT_SYSTEM};
+        if (robot_snapshot(&snapshot) == E_OK) {
+            decision = robot_control_step(&control, &snapshot, now,
+                                           ROBOT_DRIVE_ENABLE && !APP_TEST);
+        }
+        if (decision.stop_causes) robot_request_stop(decision.stop_causes);
+        if (control.started && !armed) {
+            robot_set_armed();
+            armed = true;
+        }
+        if (decision.mode != last_mode) {
+            telem_log(TELEM_SRC_NAV, TELEM_EVT_STATE, decision.mode);
+            last_mode = decision.mode;
+        }
+        if (decision.left_duty || decision.right_duty) {
+            /* A second stop check closes most of the snapshot -> PWM window.
+             * Physical reaction bounds still require on-target measurement. */
+            RobotSnapshot latest;
+            if (robot_snapshot(&latest) != E_OK || latest.stop_latched ||
+                !motor_run_for(decision.left_duty, decision.right_duty,
+                               ROBOT_CONTROL_MAX_GAP_MS)) {
+                motor_stop();
+                robot_request_stop(ROBOT_FAULT_MOTOR);
+                decision = (RobotDecision){0, 0, ROBOT_FAULT_STOP, ROBOT_FAULT_MOTOR};
+            }
+        } else motor_stop();
+        commanded_motion = decision.left_duty || decision.right_duty;
+        RobotMotor motor = {.timestamp_ms = now,
+            .left_duty = decision.left_duty, .right_duty = decision.right_duty,
+            .measured_valid = false}; /* Never present PWM as speed/distance. */
+        (void)robot_publish_motor(&motor, decision.mode, max_gap, misses);
+        robot_wait_period(now, ROBOT_MOTOR_PERIOD_MS, TRUE);
     }
 }

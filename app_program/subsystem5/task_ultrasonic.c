@@ -23,10 +23,14 @@
 
 #include "subsystem5.h"
 #include "drv_ultrasonic.h"
+#include "../robot_state.h"
+#include "../robot_config.h"
 
-/* Beep on BLOCKED (1) and on clearing (2).  1 = on, 0 = off.
-   With 0 you can delete beep.c; nothing else needs changing. */
-#define S5_BEEP		1
+_Static_assert(S5_US_TRIG_PIN == ROBOT_US_TRIG_PIN && S5_US_ECHO_PIN == ROBOT_US_ECHO_PIN,
+               "Ultrasonic pins must match the integrated Robo Pico pin map");
+
+/* The report baseline has no buzzer; avoid an extra PWM owner/pin. */
+#define S5_BEEP		0
 
 #if S5_BEEP
 IMPORT ER	s5_beep_start(void);	/* beep.c */
@@ -157,6 +161,14 @@ LOCAL void publish(UH code, UB state, UB err, UW echo_us, UW t_ms)
 	s5_range.echo_us = echo_us;
 	s5_range.t_ms    = t_ms;
 	tk_unl_mtx(mtx_s5_range);
+
+	/* Integrated RobotState: valid ranges (including 511 = echo beyond max
+	   range) and every BLOCKED/FAULT decision. A transient bad echo is not
+	   published as fresh data, so persistent failure ages out and stops. */
+	RobotRange range = {.timestamp_ms = robot_now_ms(), .distance_cm = code,
+		.state = state, .error = (code == S5_DIST_BAD) ? err : 0};
+	if (code != S5_DIST_BAD || state == S5_ST_FAULT || state == S5_ST_BLOCKED)
+		(void)robot_publish_range(&range);
 }
 
 LOCAL void set_state_flag(UB state)
@@ -203,6 +215,7 @@ EXPORT void us_task(INT stacd, void *exinf)
 		/* repeat, so it is seen even if the terminal connects late */
 		tm_printf((UB*)"ultrasonic: init failed: %s\n", us_err_str(er));
 		set_state_flag(S5_ST_FAULT);
+		publish(S5_DIST_BAD, S5_ST_FAULT, s5_err_code(er), 0, 0);
 		tk_dly_tsk(1000);
 		er = us_init();
 	}

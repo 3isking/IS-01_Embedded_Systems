@@ -34,6 +34,22 @@
 			}
 		},
 		{
+			"label": "Pico: Build WiFi telemetry (NET=lwip MQTT=1)",
+			"type": "process",
+			"command": "bash",
+			"args": ["./tools/vscode/build.sh", "NET=lwip", "MQTT=1"],
+			"windows": {
+				"command": "wsl.exe",
+				"args": ["bash", "./tools/vscode/build.sh", "NET=lwip", "MQTT=1"]
+			},
+			"options": { "cwd": "${workspaceFolder}" },
+			"group": "build",
+			"problemMatcher": {
+				"base": "$gcc",
+				"fileLocation": ["relative", "${workspaceFolder}/build_make"]
+			}
+		},
+		{
 			"label": "Pico: Clean",
 			"type": "process",
 			"command": "bash",
@@ -46,13 +62,13 @@
 			"problemMatcher": []
 		},
 		{
-			"label": "Test Terrain (host)",
+			"label": "Test Robot (host)",
 			"type": "process",
 			"command": "bash",
-			"args": ["./tools/test_terrain.sh"],
+			"args": ["./tools/test_robot.sh"],
 			"windows": {
 				"command": "wsl.exe",
-				"args": ["bash", "./tools/test_terrain.sh"]
+				"args": ["bash", "./tools/test_robot.sh"]
 			},
 			"options": { "cwd": "${workspaceFolder}" },
 			"group": "test",

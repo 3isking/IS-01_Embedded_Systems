@@ -8,6 +8,6 @@ trap 'rm -rf "$work"' EXIT
     -I"$root/app_program/subsystem4" \
     "$root/testing/subsystem4/test_terrain.c" \
     "$root/app_program/subsystem4/terrain.c" \
-    "$root/app_program/subsystem4/terrain_io.c" \
+    "$root/testing/subsystem4/terrain_io_fake.c" \
     -lm -o "$work/test_terrain"
 "$work/test_terrain"

@@ -1,294 +1,116 @@
+/* One owner for all three IR ADC channels. This bring-up implementation samples
+ * at 10 ms, not the report's unverified 1 ms barcode rate. No decoding is faked.
+ * Register-level access avoids mixing Pico SDK headers with kernel headers.
+ * No IRQ is used; calibration and classification run in task context. */
 #include "line_sensors.h"
+#include "../robot_state.h"
+#include "../robot_config.h"
 
-#if defined(_PICO_RP2040_)
+#define ADC_BASE_ADDR   0x4004C000u
+#define ADC_CS_REG      (ADC_BASE_ADDR + 0x00u)
+#define ADC_RESULT_REG  (ADC_BASE_ADDR + 0x04u)
+#define ADC_FCS_REG     (ADC_BASE_ADDR + 0x08u)
+#define ADC_DIV_REG     (ADC_BASE_ADDR + 0x10u)
+#define ADC_INTE_REG    (ADC_BASE_ADDR + 0x18u)
+#define CS_EN           (1u << 0)
+#define CS_START_ONCE   (1u << 2)
+#define CS_READY        (1u << 8)
+#define CS_ERR          (1u << 9)
+#define CS_ERR_STICKY   (1u << 10)
+#define CS_AINSEL_POS   12
+#define ATOMIC_SET      0x2000u
+#define ATOMIC_CLR      0x3000u
 
-#include "hardware/adc.h"
-#include "hardware/irq.h"
-#include "hardware/structs/timer.h"
-#include "subsystem3.h"
-#include <tm/tmonitor.h>
-#include <stddef.h>
+static uint16_t white[3], black[3];
 
-#define PIN_LEFT_SENSOR		26
-#define PIN_RIGHT_SENSOR	27
-#define ADC_CH_LEFT		0
-#define ADC_CH_RIGHT		1
-
-#define ADC_MAX			4095
-#define BOUND_MARGIN		620
-#define ADC_CLKDIV		47999.0f
-#define LOCKOUT_US		500000u
-
-#define CAL_WAIT_MS		3000
-#define CAL_MEASURE_MS		1000
-
-#define STEER_LEFT_FLAG		0x01u
-#define STEER_RIGHT_FLAG	0x02u
-
-ER rp2040_irq_last_error(void);
-
-typedef enum {
-	CAL_IDLE,
-	CAL_WHITE,
-	CAL_BLACK,
-	CAL_DONE
-} cal_phase_t;
-
-typedef enum {
-	LEVEL_UNKNOWN,
-	LEVEL_WHITE,
-	LEVEL_BLACK
-} level_t;
-
-enum {
-	COLOR_WHITE,
-	COLOR_BLACK
-};
-
-static ID instruction_flgid;
-static volatile ER sensor_status = E_OBJ;
-static volatile cal_phase_t cal_phase = CAL_IDLE;
-static volatile uint32_t cal_sum[2][2];
-static volatile uint32_t cal_count[2][2];
-static volatile ER interrupt_error = E_OK;
-static uint16_t bound_lo[2][2];
-static uint16_t bound_hi[2][2];
-static volatile level_t last_level[2];
-static volatile uint32_t lockout_until[2];
-
-static uint32_t line_sensors_time_us(void)
+static bool ready_within_us(UW timeout)
 {
-	return timer_hw->timerawl;
+    UW start = in_w(TIMER_TIMERAWL);
+    while (!(in_w(ADC_CS_REG) & CS_READY)) {
+        if ((UW)(in_w(TIMER_TIMERAWL) - start) >= timeout) return false;
+    }
+    return true;
 }
 
-static void process_sample(int sensor, uint16_t value)
+static bool adc_setup(void)
 {
-	if (cal_phase == CAL_WHITE || cal_phase == CAL_BLACK) {
-		int color = (cal_phase == CAL_WHITE) ? COLOR_WHITE : COLOR_BLACK;
-		cal_sum[sensor][color] += value;
-		cal_count[sensor][color]++;
-		return;
-	}
-	if (cal_phase != CAL_DONE) {
-		return;
-	}
-
-	level_t level;
-	if (value >= bound_lo[sensor][COLOR_BLACK] &&
-	    value <= bound_hi[sensor][COLOR_BLACK]) {
-		level = LEVEL_BLACK;
-	} else if (value >= bound_lo[sensor][COLOR_WHITE] &&
-		   value <= bound_hi[sensor][COLOR_WHITE]) {
-		level = LEVEL_WHITE;
-	} else {
-		return;
-	}
-
-	level_t previous = last_level[sensor];
-	last_level[sensor] = level;
-
-	if (previous == LEVEL_WHITE && level == LEVEL_BLACK) {
-		uint32_t now = line_sensors_time_us();
-		if ((int32_t)(now - lockout_until[sensor]) >= 0) {
-			uint32_t flag = (sensor == ADC_CH_LEFT)
-				? STEER_LEFT_FLAG : STEER_RIGHT_FLAG;
-			ER er;
-
-			lockout_until[sensor] = now + LOCKOUT_US;
-			er = tk_set_flg(instruction_flgid, flag);
-			if (er < E_OK) {
-				interrupt_error = er;
-			}
-		}
-	}
+    const UINT pins[3] = {ROBOT_LINE_LEFT_PIN, ROBOT_LINE_CENTRE_PIN, ROBOT_LINE_RIGHT_PIN};
+    out_w(RESETS_RESET + ATOMIC_CLR, RESETS_RESET_ADC); /* release only; never reset */
+    UW start = in_w(TIMER_TIMERAWL);
+    while (!(in_w(RESETS_RESET_DONE) & RESETS_RESET_ADC)) {
+        if ((UW)(in_w(TIMER_TIMERAWL) - start) >= 10000) return false;
+    }
+    for (unsigned i = 0; i < 3; ++i) {
+        /* Analogue input: digital function off, input buffer off, no pulls. */
+        out_w(GPIO_CTRL(pins[i]), GPIO_CTRL_FUNCSEL_NULL);
+        out_w(GPIO(pins[i]), GPIO_OD);
+    }
+    out_w(ADC_INTE_REG, 0);
+    out_w(ADC_FCS_REG, 0);  /* FIFO off: single polled conversions */
+    out_w(ADC_DIV_REG, 0);  /* free-running divider unused */
+    out_w(ADC_CS_REG, CS_EN);
+    return ready_within_us(10000);
 }
 
-static void adc_fifo_irq_handler(void)
+static bool read_channels(uint16_t raw[3])
 {
-	while (adc_fifo_get_level() >= 2) {
-		uint16_t left = adc_fifo_get();
-		uint16_t right = adc_fifo_get();
-		process_sample(ADC_CH_LEFT, left);
-		process_sample(ADC_CH_RIGHT, right);
-	}
+    for (unsigned i = 0; i < 3; ++i) {
+        /* ADC0..2 correspond to GP26..28 (fixed by RP2040 hardware). */
+        out_w(ADC_CS_REG, CS_EN | CS_ERR_STICKY | (i << CS_AINSEL_POS));
+        out_w(ADC_CS_REG + ATOMIC_SET, CS_START_ONCE);
+        if (!ready_within_us(1000)) return false;
+        if (in_w(ADC_CS_REG) & CS_ERR) return false;
+        raw[i] = (uint16_t)(in_w(ADC_RESULT_REG) & 0x0FFFu);
+    }
+    return true;
 }
 
-static ER sensors_init(void)
+static bool calibrate_surface(uint16_t average[3], const char *surface)
 {
-	ER er;
-
-	adc_init();
-	adc_gpio_init(PIN_LEFT_SENSOR);
-	adc_gpio_init(PIN_RIGHT_SENSOR);
-
-	adc_select_input(ADC_CH_LEFT);
-	adc_set_round_robin((1u << ADC_CH_LEFT) | (1u << ADC_CH_RIGHT));
-	adc_set_clkdiv(ADC_CLKDIV);
-	adc_fifo_setup(true, false, 2, false, false);
-	adc_fifo_drain();
-
-	irq_set_exclusive_handler(ADC_IRQ_FIFO, adc_fifo_irq_handler);
-	er = rp2040_irq_last_error();
-	if (er < E_OK) {
-		return er;
-	}
-	adc_irq_set_enabled(true);
-	irq_set_enabled(ADC_IRQ_FIFO, true);
-	adc_run(true);
-	return E_OK;
+    tm_printf((UB*)"LINE: put ALL THREE sensors over %s. Measuring in 3 seconds...\n", surface);
+    tk_dly_tsk(3000);
+    tm_printf((UB*)"LINE: measuring %s; keep still for 1 second.\n", surface);
+    uint32_t sum[3] = {0};
+    for (unsigned n = 0; n < 100; ++n) {
+        UW start = robot_now_ms();
+        RobotLine line = {.state = ROBOT_LINE_INIT};
+        if (!read_channels(line.raw)) return false;
+        for (unsigned i = 0; i < 3; ++i) sum[i] += line.raw[i];
+        line.timestamp_ms = robot_now_ms();
+        (void)robot_publish_line(&line);
+        robot_wait_period(start, ROBOT_LINE_PERIOD_MS, FALSE);
+    }
+    for (unsigned i = 0; i < 3; ++i) average[i] = (uint16_t)(sum[i] / 100);
+    return true;
 }
 
-static ER calibrate(void)
-{
-	ER er;
-
-	tm_printf((UB *)"Line sensor calibration: place sensors over WHITE.\n");
-	cal_phase = CAL_IDLE;
-	er = tk_dly_tsk(CAL_WAIT_MS);
-	if (er < E_OK) {
-		return er;
-	}
-
-	tm_printf((UB *)"Measuring WHITE...\n");
-	cal_phase = CAL_WHITE;
-	er = tk_dly_tsk(CAL_MEASURE_MS);
-	if (er < E_OK) {
-		cal_phase = CAL_IDLE;
-		return er;
-	}
-
-	cal_phase = CAL_IDLE;
-	tm_printf((UB *)"Move sensors over BLACK.\n");
-	er = tk_dly_tsk(CAL_WAIT_MS);
-	if (er < E_OK) {
-		return er;
-	}
-
-	tm_printf((UB *)"Measuring BLACK...\n");
-	cal_phase = CAL_BLACK;
-	er = tk_dly_tsk(CAL_MEASURE_MS);
-	if (er < E_OK) {
-		cal_phase = CAL_IDLE;
-		return er;
-	}
-	cal_phase = CAL_IDLE;
-
-	for (int sensor = 0; sensor < 2; sensor++) {
-		for (int color = 0; color < 2; color++) {
-			uint32_t count = cal_count[sensor][color];
-			if (count == 0) {
-				tm_printf((UB *)"ERROR: no %s calibration samples from %s sensor\n",
-					  color == COLOR_WHITE ? "white" : "black",
-					  sensor == ADC_CH_LEFT ? "left" : "right");
-				return E_IO;
-			}
-
-			uint32_t average = cal_sum[sensor][color] / count;
-			int32_t low = (int32_t)average - BOUND_MARGIN;
-			int32_t high = (int32_t)average + BOUND_MARGIN;
-			bound_lo[sensor][color] = (low < 0) ? 0 : (uint16_t)low;
-			bound_hi[sensor][color] =
-				(high > ADC_MAX) ? ADC_MAX : (uint16_t)high;
-			tm_printf((UB *)"%s %s: avg=%lu bounds=[%u, %u] n=%lu\n",
-				  sensor == ADC_CH_LEFT ? "Left" : "Right",
-				  color == COLOR_WHITE ? "white" : "black",
-				  (unsigned long)average, bound_lo[sensor][color],
-				  bound_hi[sensor][color], (unsigned long)count);
-		}
-
-		if (bound_hi[sensor][COLOR_WHITE] >=
-		    bound_lo[sensor][COLOR_BLACK] &&
-		    bound_hi[sensor][COLOR_BLACK] >=
-		    bound_lo[sensor][COLOR_WHITE]) {
-			tm_printf((UB *)"WARNING: %s sensor white/black bounds overlap\n",
-				  sensor == ADC_CH_LEFT ? "left" : "right");
-		}
-		last_level[sensor] = LEVEL_UNKNOWN;
-		lockout_until[sensor] = line_sensors_time_us();
-	}
-
-	cal_phase = CAL_DONE;
-	tm_printf((UB *)"Line sensor calibration done.\n");
-	return E_OK;
-}
-
-ER line_sensors_prepare(void)
-{
-	T_CFLG cflg = {0};
-
-	cflg.flgatr = TA_TFIFO;
-	instruction_flgid = tk_cre_flg(&cflg);
-	return (instruction_flgid < E_OK) ? instruction_flgid : E_OK;
-}
+ER line_sensors_prepare(void) { return E_OK; }
 
 void line_sensors_task(INT stacd, void *exinf)
 {
-	ER er;
-
-	(void)stacd;
-	(void)exinf;
-
-	er = sensors_init();
-	if (er < E_OK) {
-		sensor_status = er;
-		CHECK(er, "line sensor initialization");
-		return;
-	}
-	er = calibrate();
-	if (er < E_OK) {
-		sensor_status = er;
-		CHECK(er, "line sensor calibration");
-		return;
-	}
-	sensor_status = E_OK;
-
-	for (;;) {
-		er = tk_slp_tsk(TMO_FEVR);
-		if (er < E_OK) {
-			CHECK(er, "line_sensors_task sleep");
-		}
-	}
+    (void)stacd; (void)exinf;
+    bool calibrated = adc_setup() &&
+        calibrate_surface(white, "WHITE") && calibrate_surface(black, "BLACK");
+    int16_t unused;
+    if (calibrated && robot_line_classify(white, white, black, &unused) == ROBOT_LINE_FAULT)
+        calibrated = false;
+    if (!calibrated) {
+        RobotLine line = {.state = ROBOT_LINE_FAULT, .timestamp_ms = robot_now_ms()};
+        (void)robot_publish_line(&line);
+        tm_printf((UB*)"LINE: calibration/ADC failed (need >=%u counts contrast per sensor). Reset required.\n",
+                  (UINT)ROBOT_MIN_IR_CONTRAST);
+        tk_ext_tsk();
+        return;
+    }
+    tm_printf((UB*)"LINE: calibrated. WHITE=%u/%u/%u BLACK=%u/%u/%u. Place centre sensor on starting line.\n",
+              white[0], white[1], white[2], black[0], black[1], black[2]);
+    for (;;) {
+        UW start = robot_now_ms();
+        RobotLine line = {0};
+        line.state = read_channels(line.raw)
+            ? robot_line_classify(line.raw, white, black, &line.error) : ROBOT_LINE_FAULT;
+        line.timestamp_ms = robot_now_ms();
+        (void)robot_publish_line(&line);
+        robot_wait_period(start, ROBOT_LINE_PERIOD_MS, FALSE);
+    }
 }
-
-ER line_sensors_get_instructions(uint8_t instructions[2], UINT *count)
-{
-	UINT flags;
-	ER er;
-
-	if (instructions == NULL || count == NULL) {
-		return E_PAR;
-	}
-	*count = 0;
-	if (sensor_status < E_OK) {
-		return sensor_status;
-	}
-	if (interrupt_error < E_OK) {
-		CHECK(interrupt_error, "line sensor interrupt");
-		return interrupt_error;
-	}
-
-	er = tk_wai_flg(instruction_flgid,
-			STEER_LEFT_FLAG | STEER_RIGHT_FLAG,
-			TWF_ORW | TWF_BITCLR, &flags, TMO_POL);
-	if (er < E_OK) {
-		if (interrupt_error < E_OK) {
-			CHECK(interrupt_error, "line sensor interrupt");
-			return interrupt_error;
-		}
-		return er;
-	}
-
-	if ((flags & STEER_LEFT_FLAG) != 0) {
-		instructions[(*count)++] = LINE_SENSORS_STEER_LEFT_INST;
-	}
-	if ((flags & STEER_RIGHT_FLAG) != 0) {
-		instructions[(*count)++] = LINE_SENSORS_STEER_RIGHT_INST;
-	}
-	if (interrupt_error < E_OK) {
-		CHECK(interrupt_error, "line sensor interrupt");
-		return interrupt_error;
-	}
-	return E_OK;
-}
-
-#endif

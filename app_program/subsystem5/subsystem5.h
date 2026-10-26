@@ -26,7 +26,7 @@
  *         0 = Cytron Robo Pico (team integration, Week 6 pin table)
  *  Changes the ultrasonic pins below and the buzzer pin in beep.c.
  * --------------------------------------------------------------------- */
-#define S5_BOARD_MAKER_PI_PICO	1
+#define S5_BOARD_MAKER_PI_PICO	0	/* integrated robot: Robo Pico GP6/GP7 */
 
 /* ---------------------------------------------------------------------
  *  HC-SR04 pins.  Bench setup: Maker Pi Pico Grove 1 (GP0 / GP1).
