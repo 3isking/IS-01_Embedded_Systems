@@ -55,7 +55,9 @@ terrain_task (18, any)   ─┘          ▲    stop flag + tk_wup_tsk ──┘
    says GY-511/LSM303DLHC (accelerometer at 0x19) — if that is the real part
    the terrain task stays invalid; a DLHC driver is required.
 3. Build `Pico: Build` (Ctrl+Shift+B), flash, open USB serial 115200.
-4. Follow the `LINE:` prompts: all three sensors over WHITE, then BLACK.
+4. Follow the `LINE:` prompts. Put all three sensors over WHITE and press the
+   **GP20** button; then over BLACK and press it again. Each measurement
+   starts after the button is released and lasts 1 s; keep the robot still.
    Calibration fails (and inhibits motion) if contrast < 200 counts.
 5. Check telemetry/serial: line state 1 (FOUND) with centre on the line,
    range state 1 (CLEAR), mode 1 (DISARMED).

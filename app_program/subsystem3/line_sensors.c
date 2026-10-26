@@ -1,4 +1,4 @@
-/* One owner for all three IR ADC channels. This bring-up implementation samples
+/* One owner for all three IR ADC channels, and the calibration button (GP20). This bring-up implementation samples
  * at 10 ms, not the report's unverified 1 ms barcode rate. No decoding is faked.
  * Register-level access avoids mixing Pico SDK headers with kernel headers.
  * No IRQ is used; calibration and classification run in task context. */
@@ -65,10 +65,39 @@ static bool read_channels(uint16_t raw[3])
     return true;
 }
 
+static void button_setup(void)
+{
+    gpio_set_pin(ROBOT_CAL_BUTTON_PIN, GPIO_MODE_IN);
+    clr_w(GPIO(ROBOT_CAL_BUTTON_PIN), GPIO_PDE);
+    set_w(GPIO(ROBOT_CAL_BUTTON_PIN), GPIO_PUE); /* idle HIGH, pressed = LOW */
+}
+
+/* Wait until the button reads `pressed` continuously for the debounce time. */
+static void wait_button_level(bool pressed)
+{
+    UW stable_since = robot_now_ms();
+    for (;;) {
+        bool now_pressed = gpio_get_val(ROBOT_CAL_BUTTON_PIN) == 0;
+        if (now_pressed != pressed) stable_since = robot_now_ms();
+        else if (robot_now_ms() - stable_since >= ROBOT_BUTTON_DEBOUNCE_MS) return;
+        tk_dly_tsk(5);
+    }
+}
+
+/* One full press-and-release. Waiting first for release means a button held
+ * at boot, or still held from the previous step, cannot trigger a measurement. */
+static void wait_button_press(const char *surface)
+{
+    wait_button_level(false);
+    tm_printf((UB*)"LINE: put ALL THREE sensors over %s, then press the GP%u button.\n",
+              surface, (UINT)ROBOT_CAL_BUTTON_PIN);
+    wait_button_level(true);
+    wait_button_level(false); /* measure after release: hand off the robot */
+}
+
 static bool calibrate_surface(uint16_t average[3], const char *surface)
 {
-    tm_printf((UB*)"LINE: put ALL THREE sensors over %s. Measuring in 3 seconds...\n", surface);
-    tk_dly_tsk(3000);
+    wait_button_press(surface);
     tm_printf((UB*)"LINE: measuring %s; keep still for 1 second.\n", surface);
     uint32_t sum[3] = {0};
     for (unsigned n = 0; n < 100; ++n) {
@@ -89,6 +118,7 @@ ER line_sensors_prepare(void) { return E_OK; }
 void line_sensors_task(INT stacd, void *exinf)
 {
     (void)stacd; (void)exinf;
+    button_setup();
     bool calibrated = adc_setup() &&
         calibrate_surface(white, "WHITE") && calibrate_surface(black, "BLACK");
     int16_t unused;

@@ -10,7 +10,8 @@ Define a test here before running it. Test IDs never change.
 
 | ID | What is tested | Requirement / interface | Method | Steps / how | Expected result |
 |---|---|---|---|---|---|
-| S3-L01 | fresh classified samples published | IF-R1 | auto | `subsystem3_test.c` (complete WHITE/BLACK prompts) | `[TEST] S3-L01 PASS` |
+| S3-L01 | fresh classified samples published | IF-R1 | auto | `subsystem3_test.c` (press GP20 on WHITE, then on BLACK, within 60 s) | `[TEST] S3-L01 PASS` |
+| S3-L04 | calibration waits for GP20; held button does not double-trigger | A7 | manual | Boot holding GP20; release; press once | only WHITE measured; BLACK waits for a second press |
 | S3-L02 | three-channel calibration contrast ≥200 counts | A7 | auto | `subsystem3_test.c` | `[TEST] S3-L02 PASS` |
 | S3-L03 | error sign: left −, centre ≈0, right + | FR2 | manual | Move line under sensors; read telemetry `line.err` | monotonic sign change |
 

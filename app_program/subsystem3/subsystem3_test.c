@@ -9,8 +9,9 @@ EXPORT void subsystem3_test(void)
     RobotSnapshot snapshot;
     UW start = robot_now_ms();
     TEST_INIT();
-    /* Calibration requires the operator; allow its 8 s prompts to finish. */
-    while (robot_now_ms() - start < 12000) {
+    /* Calibration waits for two GP20 button presses (WHITE, then BLACK).
+     * Allow the operator up to 60 s to complete both. */
+    while (robot_now_ms() - start < 60000) {
         if (robot_snapshot(&snapshot) == E_OK &&
             snapshot.line.state != ROBOT_LINE_INIT) break;
         tk_dly_tsk(100);

@@ -28,5 +28,9 @@
 #define ROBOT_LINE_RIGHT_PIN 28
 #define ROBOT_US_TRIG_PIN 6
 #define ROBOT_US_ECHO_PIN 7
+/* Onboard user button (Robo Pico and Maker Pi Pico): active LOW, to GND.
+ * Pressed once to measure WHITE, then again to measure BLACK. */
+#define ROBOT_CAL_BUTTON_PIN 20
+#define ROBOT_BUTTON_DEBOUNCE_MS 50u
 
 #endif

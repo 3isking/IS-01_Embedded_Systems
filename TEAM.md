@@ -69,7 +69,7 @@ fixed.
 | GP17 | S2 | *reserved:* right encoder B (not implemented) |
 | GP18 | | |
 | GP19 | S4 | *reserved:* IMU INT1/DRDY — leave unconnected |
-| GP20 | | |
+| GP20 | S3 | onboard user button: line calibration (WHITE, then BLACK) |
 | GP21 | | |
 | GP22 | | (Robo Pico buzzer; unused, beep disabled) |
 | GP26 | S3 | left IR (ADC0) |
