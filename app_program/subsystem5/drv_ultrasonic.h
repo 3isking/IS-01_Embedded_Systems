@@ -1,6 +1,7 @@
 /*
  *	drv_ultrasonic.h
- *	Subsystem 5 -- HC-SR04 ultrasonic ranging driver (Trig/Echo, polled).
+ *	Subsystem 5 -- HC-SR04 ultrasonic ranging driver (Trig/Echo,
+ *	interrupt capture by default, see S5_ECHO_IRQ).
  *
  *	Call these ONLY from the owning task (us_task in task_ultrasonic.c).
  *	Pins and limits are set in subsystem5.h.
@@ -9,7 +10,7 @@
 #ifndef DRV_ULTRASONIC_H
 #define DRV_ULTRASONIC_H
 
-#include "../app.h"
+#include "subsystem5.h"
 
 /* Result codes of us_measure() (all < E_OK are errors) */
 #define US_OK		E_OK
@@ -27,5 +28,8 @@ IMPORT ER	us_init(void);
 IMPORT ER	us_measure(US_READING *out);
 IMPORT UW	us_time_us(void);
 IMPORT const char *us_err_str(ER er);
+#if S5_ECHO_IRQ
+IMPORT volatile UW s5_echo_irqs;	/* Echo interrupts seen (test) */
+#endif
 
 #endif /* DRV_ULTRASONIC_H */
