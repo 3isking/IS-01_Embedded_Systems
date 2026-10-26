@@ -8,13 +8,25 @@
  *	  3. Echo goes LOW when the reflection returns.
  *	     Echo HIGH time (us) * 0.1715 = distance (mm)   [343 m/s, there and back]
  *
- *	Timing uses the RP2040 free-running 1 us hardware timer (TIMERAWL),
- *	the same timer the WiFi driver uses for time_us_64().
+ *	Timing uses the RP2040 free-running 1 us hardware timer (TIMERAWL).
  *
- *	Polled, not interrupt driven: the task busy-waits for the Echo pulse,
- *	bounded by S5_US_RISE_TIMEOUT_US + the max-range time.  Fine for bench
- *	bring-up; the IO_BANK0 GPIO interrupt is shared with the encoders, so
- *	moving to edge interrupts is a team decision (TEAM.md section 3).
+ *	Two ways to capture Echo (S5_ECHO_IRQ in subsystem5.h):
+ *	  1 (default)  Week 6 design / NFR5: a GPIO edge interrupt timestamps
+ *	               the rising and falling edge (bounded ISR, no loops) and
+ *	               sets an event flag (Eecho).  us_task SLEEPS until then,
+ *	               so lower-priority tasks run during the echo.
+ *	  0            polled: us_task busy-waits for the edges (old version).
+ *
+ *	GPIO interrupt notes (RP2040 datasheet 2.19.6):
+ *	  - ALL GPIO pins share one interrupt, IO_IRQ_BANK0 (= 13).  This ISR
+ *	    reads and clears ONLY the Echo pin's bits, and enables them with
+ *	    the atomic SET/CLR register aliases, so other pins are not touched.
+ *	  - But only ONE handler can be registered for interrupt 13.  If another
+ *	    subsystem (e.g. encoders) also needs GPIO interrupts, the team needs
+ *	    one shared dispatcher -- record it in TEAM.md section 3.
+ *	  - NVIC enable and the PROCn_INTE routing are per core: both are set
+ *	    for the core that runs us_init().  The ISR only sets an event flag,
+ *	    so us_task may later run on either core.
  */
 
 #include "subsystem5.h"
@@ -37,14 +49,114 @@ LOCAL void us_delay_us(UW us)
 {
 	UW t0 = us_time_us();
 	while ((UW)(us_time_us() - t0) < us) {
-		/* spin */
+		/* spin -- only used for the 2 + 12 us trigger pulse */
 	}
 }
 
+LOCAL UW us_to_mm(UW pulse)
+{
+	return (pulse * 1715UL + 5000UL) / 10000UL;
+}
+
+/* =====================================================================
+ *  Interrupt capture
+ * ===================================================================== */
+#if S5_ECHO_IRQ
+
+#define INTNO_IO_BANK0		13			/* IO_IRQ_BANK0 */
+#define ECHO_INTPRI		2			/* same level as the physical timer */
+#define IO_INTR(n)		(IO_BANK0_BASE + 0x0F0 + 4 * ((n) / 8))
+#define IO_PROC0_INTE(n)	(IO_BANK0_BASE + 0x100 + 4 * ((n) / 8))
+#define IO_PROC0_INTS(n)	(IO_BANK0_BASE + 0x120 + 4 * ((n) / 8))
+#define IO_PROC1_INTE(n)	(IO_BANK0_BASE + 0x130 + 4 * ((n) / 8))
+#define IO_PROC1_INTS(n)	(IO_BANK0_BASE + 0x150 + 4 * ((n) / 8))
+#define ATOMIC_SET		0x2000			/* register alias: OR  */
+#define ATOMIC_CLR		0x3000			/* register alias: AND NOT */
+#define EDGE_LOW(n)		(1UL << (4 * ((n) % 8) + 2))
+#define EDGE_HIGH(n)		(1UL << (4 * ((n) % 8) + 3))
+#define ECHO_EDGES		(EDGE_LOW(S5_US_ECHO_PIN) | EDGE_HIGH(S5_US_ECHO_PIN))
+#define EECHO_DONE		0x0001			/* flg_eecho bit */
+
+LOCAL ID		flg_eecho;
+LOCAL BOOL		irq_ready;		/* all of echo_irq_init() succeeded */
+LOCAL UW		ints_reg;		/* PROCn_INTS of the routed core */
+LOCAL volatile BOOL	echo_armed;
+LOCAL volatile UW	echo_t_rise;
+LOCAL volatile UW	echo_t_fall;
+LOCAL volatile BOOL	echo_rose;
+EXPORT volatile UW	s5_echo_irqs;		/* interrupt count (test) */
+
+/* ISR: bounded -- timestamp, clear our bits, maybe set a flag.  No loops. */
+LOCAL void echo_isr(UINT intno)
+{
+	UW now = us_time_us();
+	UW st  = in_w(ints_reg) & ECHO_EDGES;
+
+	(void)intno;
+	if (st == 0) {
+		return;				/* another pin's interrupt */
+	}
+	out_w(IO_INTR(S5_US_ECHO_PIN), st);	/* write 1 = clear our edges */
+	s5_echo_irqs++;
+	if (!echo_armed) {
+		return;				/* stray edge between pings */
+	}
+	if ((st & EDGE_HIGH(S5_US_ECHO_PIN)) && !echo_rose) {
+		echo_t_rise = now;
+		echo_rose = TRUE;
+	}
+	if ((st & EDGE_LOW(S5_US_ECHO_PIN)) && echo_rose) {
+		echo_t_fall = now;
+		echo_armed = FALSE;
+		tk_set_flg(flg_eecho, EECHO_DONE);
+	}
+}
+
+LOCAL ER echo_irq_init(void)
+{
+	T_CFLG	cflg = {0};
+	T_DINT	dint = {0};
+	ER	er;
+	UW	core = in_w(SIO_CPUID_ADDR);	/* 0 or 1: the core running us */
+
+	if (flg_eecho <= 0) {			/* create once, even on retry */
+		cflg.flgatr = TA_TFIFO | TA_WSGL;
+		er = tk_cre_flg(&cflg);
+		if (er < E_OK) {
+			return er;			/* flg_eecho stays 0: retry later */
+		}
+		flg_eecho = er;
+	}
+
+	dint.intatr = TA_HLNG;
+	dint.inthdr = (FP)echo_isr;
+	er = tk_def_int(INTNO_IO_BANK0, &dint);
+	if (er < E_OK) {
+		return er;
+	}
+
+	out_w(IO_INTR(S5_US_ECHO_PIN), ECHO_EDGES);	/* drop stale edges */
+	if (core == 0) {
+		ints_reg = IO_PROC0_INTS(S5_US_ECHO_PIN);
+		out_w(IO_PROC0_INTE(S5_US_ECHO_PIN) + ATOMIC_SET, ECHO_EDGES);
+	} else {
+		ints_reg = IO_PROC1_INTS(S5_US_ECHO_PIN);
+		out_w(IO_PROC1_INTE(S5_US_ECHO_PIN) + ATOMIC_SET, ECHO_EDGES);
+	}
+	EnableInt(INTNO_IO_BANK0, ECHO_INTPRI);		/* this core's NVIC */
+	irq_ready = TRUE;
+	return E_OK;
+}
+#endif /* S5_ECHO_IRQ */
+
+/* =====================================================================
+ *  Public driver API
+ * ===================================================================== */
 EXPORT ER us_init(void)
 {
 	UW t0;
 	INT i;
+	BOOL ticking = FALSE;
 
 	/* Trig: output, idle LOW */
 	gpio_set_pin(S5_US_TRIG_PIN, GPIO_MODE_OUT);
@@ -59,10 +171,28 @@ EXPORT ER us_init(void)
 	t0 = us_time_us();
 	for (i = 0; i < 100000; i++) {
 		if (us_time_us() != t0) {
-			return E_OK;
+			ticking = TRUE;
+			break;
 		}
 	}
-	return US_ERR_TIMER;
+	if (!ticking) {
+		return US_ERR_TIMER;
+	}
+#if S5_ECHO_IRQ
+	if (!irq_ready) {
+		return echo_irq_init();
+	}
+#endif
+	return E_OK;
+}
+
+LOCAL void send_trigger(void)
+{
+	gpio_set_val(S5_US_TRIG_PIN, 0);
+	us_delay_us(2);
+	gpio_set_val(S5_US_TRIG_PIN, 1);
+	us_delay_us(12);			/* >= 10 us, with margin */
+	gpio_set_val(S5_US_TRIG_PIN, 0);
 }
 
 EXPORT ER us_measure(US_READING *out)
@@ -74,12 +204,31 @@ EXPORT ER us_measure(US_READING *out)
 		return US_ERR_BUSY;
 	}
 
-	/* 10 us trigger pulse (12 us for margin) */
-	gpio_set_val(S5_US_TRIG_PIN, 0);
-	us_delay_us(2);
-	gpio_set_val(S5_US_TRIG_PIN, 1);
-	us_delay_us(12);
-	gpio_set_val(S5_US_TRIG_PIN, 0);
+#if S5_ECHO_IRQ
+	{
+		UINT	ptn;
+		TMO	tmo = (TMO)((S5_US_RISE_TIMEOUT_US + US_MAX_PULSE_US) / 1000 + 2);
+
+		tk_clr_flg(flg_eecho, ~EECHO_DONE);
+		echo_rose  = FALSE;
+		echo_armed = TRUE;
+		t_trig = us_time_us();
+		send_trigger();
+
+		/* sleep until the falling edge, or time out */
+		if (tk_wai_flg(flg_eecho, EECHO_DONE, TWF_ORW | TWF_CLR,
+			       &ptn, tmo) < E_OK) {
+			echo_armed = FALSE;
+			return echo_rose ? US_ERR_NO_FALL : US_ERR_NO_RISE;
+		}
+		t_rise = echo_t_rise;
+		t_fall = echo_t_fall;
+		if ((UW)(t_rise - t_trig) > S5_US_RISE_TIMEOUT_US) {
+			return US_ERR_NO_RISE;
+		}
+	}
+#else
+	send_trigger();
 
 	/* Wait for Echo to rise */
 	t_trig = us_time_us();
@@ -97,11 +246,15 @@ EXPORT ER us_measure(US_READING *out)
 		}
 	}
 	t_fall = us_time_us();
+#endif
 
 	pulse = (UW)(t_fall - t_rise);
+	if (pulse > US_MAX_PULSE_US) {
+		return US_ERR_NO_FALL;
+	}
 	if (out != NULL) {
 		out->pulse_us = pulse;
-		out->dist_mm  = (pulse * 1715UL + 5000UL) / 10000UL;
+		out->dist_mm  = us_to_mm(pulse);
 	}
 	return US_OK;
 }

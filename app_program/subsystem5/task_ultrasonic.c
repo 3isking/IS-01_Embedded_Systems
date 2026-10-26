@@ -11,7 +11,8 @@
  *	  5. publish: S5_RANGE copy under mtx_s5_range   (IF-S5-02)
  *	              one bit in flg_obstacle            (IF-S5-01)
  *	  6. beep on BLOCKED (1) and on clearing (2)     (beep.c, optional)
- *	  7. timing statistics for A15, printed every 5 s
+ *	  7. timing + stop-budget report for A15, printed every 5 s
+ *	  8. servo scan at start-up and on BLOCKED (scan.c, optional)
  *
  *	Safety rules (Week 6 design, Tribunal 1):
  *	  - an invalid reading never produces CLEAR (a short run of bad
@@ -24,10 +25,7 @@
 #include "subsystem5.h"
 #include "drv_ultrasonic.h"
 
-/* Beep on BLOCKED (1) and on clearing (2).  1 = on, 0 = off.
-   With 0 you can delete beep.c; nothing else needs changing. */
-#define S5_BEEP		1
-
+/* Feature switches S5_BEEP / S5_USE_SCAN / ... are in s5_config.h */
 #if S5_BEEP
 IMPORT ER	s5_beep_start(void);	/* beep.c */
 IMPORT void	s5_beep(INT n);
@@ -35,6 +33,39 @@ IMPORT void	s5_beep(INT n);
 #define s5_beep_start()	(E_OK)
 #define s5_beep(n)	((void)0)
 #endif
+
+#if S5_USE_SCAN
+#include "scan.h"
+#include "drv_servo.h"
+LOCAL S5_SCAN	scan_buf;		/* static: keeps 230 bytes off the stack */
+LOCAL BOOL	servo_ok;
+
+LOCAL void do_scan(const char *why)
+{
+	ER er;
+
+	if (!servo_ok) {
+		return;
+	}
+	tm_printf((UB*)"scan: start (%s) -- servo sweeping\n", why);
+	er = scan_run(&scan_buf);
+	if (er == E_OK) {
+		er = scan_analyse(&scan_buf);
+		if (er == E_OK) {
+			scan_buf.side = scan_choose_side(&scan_buf);
+		} else if (er == E_NOEXS) {
+			tm_printf((UB*)"scan: nothing within %d cm in the car's path\n",
+				  S5_SCAN_OBJ_MAX_CM);
+			scan_buf.valid = 0;		/* no geometry to report */
+		}
+	}
+	scan_print(&scan_buf);
+	s5_publish_scan(&scan_buf);
+}
+#endif
+
+/* Set once us_task has finished starting up (tests wait for it) */
+EXPORT volatile BOOL	s5_ready;
 
 /* Debug counters and timing (written only by us_task) */
 EXPORT volatile UW	s5_last_mm;
@@ -170,13 +201,39 @@ LOCAL void set_state_flag(UB state)
 	tk_clr_flg(flg_obstacle, (UINT)~(S5_FLG_ALL & ~bit));
 }
 
+/* Worst-case time from an object appearing to the motors being told to
+   stop: the median needs a 2nd close reading (2 ping periods), plus the
+   measurement and decision, plus Motor Control's loop.  Exported (test). */
+EXPORT UW s5_stop_latency_ms(void)
+{
+	/* Pings start on a fixed schedule, so a slow "out of range" ping does
+	   not delay the next one: only the measurement of a REAL echo counts. */
+	return 2 * s5_timing.period_ms_max
+	       + (s5_timing.meas_valid_us_max + s5_timing.decide_us_max + 999) / 1000
+	       + S5_MOTOR_CHECK_MS;
+}
+
+/* Recommended S5_STOP_CM from the measured latency (A15). */
+EXPORT UW s5_stop_cm_needed(void)
+{
+	return (S5_CALC_SPEED_CMS * s5_stop_latency_ms() + 999) / 1000
+	       + S5_CALC_BRAKE_CM + S5_CALC_OFFSET_CM + S5_CALC_MARGIN_CM;
+}
+
 LOCAL void timing_report(void)
 {
-	tm_printf((UB*)"ultrasonic: timing  pings=%d  ping max %d us  period max %d ms"
-		  "  valid-gap max %d ms  decide max %d us  -> worst data age ~%d ms\n",
-		  s5_timing.pings, s5_timing.meas_us_max, s5_timing.period_ms_max,
-		  s5_timing.valid_gap_ms_max, s5_timing.decide_us_max,
-		  s5_timing.period_ms_max + (s5_timing.decide_us_max + 999) / 1000);
+	UW lat = s5_stop_latency_ms();
+	UW need = s5_stop_cm_needed();
+
+	tm_printf((UB*)"ultrasonic: timing  pings=%d  ping max %d us (real echo max %d us)"
+		  "  period max %d ms  valid-gap max %d ms  decide max %d us\n",
+		  s5_timing.pings, s5_timing.meas_us_max, s5_timing.meas_valid_us_max,
+		  s5_timing.period_ms_max, s5_timing.valid_gap_ms_max, s5_timing.decide_us_max);
+	tm_printf((UB*)"ultrasonic: stop budget  worst detect->stop %d ms (limit %d) %s"
+		  "  | at %d cm/s need stop >= %d cm, S5_STOP_CM=%d %s\n",
+		  lat, S5_STOP_BUDGET_MS, (lat <= S5_STOP_BUDGET_MS) ? "OK" : "TOO SLOW",
+		  S5_CALC_SPEED_CMS, need, S5_STOP_CM,
+		  (S5_STOP_CM >= need) ? "OK" : "-> INCREASE S5_STOP_CM");
 }
 
 EXPORT void us_task(INT stacd, void *exinf)
@@ -195,6 +252,9 @@ EXPORT void us_task(INT stacd, void *exinf)
 	UH		win[S5_MEDIAN_LEN];
 	UW		win_n = 0, win_i = 0;
 	UW		t_start_us, t_end_us, us;
+	BOOL		skip_period = FALSE;
+	UW		next_ms;
+	INT		wait;
 
 	(void)stacd; (void)exinf;
 
@@ -212,18 +272,34 @@ EXPORT void us_task(INT stacd, void *exinf)
 	tm_printf((UB*)"ultrasonic: HC-SR04 ready  Trig=GP%d  Echo=GP%d  stop<=%dcm  median of %d\n",
 		  S5_US_TRIG_PIN, S5_US_ECHO_PIN, S5_STOP_CM, S5_MEDIAN_LEN);
 
+#if S5_USE_SCAN
+	if (servo_init() < E_OK) {
+		tm_printf((UB*)"scan: servo init failed on GP%d -- scanning off\n", S5_SERVO_PIN);
+	} else {
+		servo_ok = TRUE;
+		tm_printf((UB*)"scan: servo on GP%d, sweep %d..%d deg\n",
+			  S5_SERVO_PIN, S5_SERVO_DEG_MIN, S5_SERVO_DEG_MAX);
+#if S5_SCAN_STARTUP
+		do_scan("startup check");
+#endif
+	}
+#endif
+
 	tk_get_tim(&now);
 	last_valid_ms  = now.lo;
 	last_report_ms = now.lo;
+	next_ms        = now.lo;
+	s5_ready = TRUE;
 
 	while (1) {
 		/* --- 1. measure (timed) --- */
 		tk_get_tim(&now);
-		if (s5_timing.pings > 0 &&
+		if (s5_timing.pings > 0 && !skip_period &&
 		    (UW)(now.lo - last_start_ms) > s5_timing.period_ms_max) {
 			s5_timing.period_ms_max = (UW)(now.lo - last_start_ms);
 		}
 		last_start_ms = now.lo;
+		skip_period = FALSE;
 
 		r.pulse_us = 0;
 		r.dist_mm  = 0;
@@ -235,6 +311,10 @@ EXPORT void us_task(INT stacd, void *exinf)
 		s5_timing.meas_us_last = us;
 		if (us > s5_timing.meas_us_max) {
 			s5_timing.meas_us_max = us;
+		}
+
+		if (er == US_OK && us > s5_timing.meas_valid_us_max) {
+			s5_timing.meas_valid_us_max = us;
 		}
 
 		tk_get_tim(&now);
@@ -300,6 +380,16 @@ EXPORT void us_task(INT stacd, void *exinf)
 				s5_beep(2);
 			}
 			state = new_state;
+#if S5_USE_SCAN && S5_SCAN_ON_BLOCK
+			if (state == S5_ST_BLOCKED) {
+				/* flg_obstacle stays BLOCKED during the scan (safe) */
+				do_scan("obstacle");
+				tk_get_tim(&now);
+				last_valid_ms = now.lo;	/* scan time is not a sensor gap */
+				skip_period = TRUE;	/* nor a slow ping (A15 stats) */
+				next_ms = now.lo;	/* restart the ping schedule */
+			}
+#endif
 		}
 
 		/* --- 5. debug output --- */
@@ -336,6 +426,20 @@ EXPORT void us_task(INT stacd, void *exinf)
 			timing_report();
 		}
 
-		tk_dly_tsk(S5_US_PERIOD_MS);
+		/* Fixed-rate schedule: the next ping starts S5_US_PERIOD_MS after
+		   this one STARTED, however long measuring and printing took.
+		   (The old "work, then sleep 70" gave ~120 ms periods.)  The
+		   kernel tick is 10 ms (config.h), so expect up to +10 ms jitter. */
+		next_ms += S5_US_PERIOD_MS;
+		tk_get_tim(&now);
+		wait = (INT)(next_ms - now.lo);
+		if (wait < 0) {
+			next_ms = now.lo;	/* fell behind: don't try to catch up */
+			wait = 0;
+		}
+		if ((UW)(now.lo + wait - last_start_ms) < 60) {
+			wait = (INT)(60 - (now.lo - last_start_ms));	/* datasheet gap */
+		}
+		tk_dly_tsk((wait > 0) ? wait : 1);
 	}
 }
