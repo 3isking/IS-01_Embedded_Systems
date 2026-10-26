@@ -1,0 +1,341 @@
+/*
+ *	task_ultrasonic.c
+ *	Subsystem 5 -- us_task: owns the HC-SR04 (Trig/Echo pins) and
+ *	publishes the obstacle decision to the other subsystems.
+ *
+ *	Every S5_US_PERIOD_MS (>= 60 ms between pings, HC-SR04 datasheet):
+ *	  1. measure                        (drv_ultrasonic.c)
+ *	  2. encode to the 9-bit cm code    (0 = bad, 511 = nothing in range)
+ *	  3. median of the last 3 valid codes (removes single-echo spikes)
+ *	  4. decide CLEAR / BLOCKED / FAULT (with hysteresis)
+ *	  5. publish: S5_RANGE copy under mtx_s5_range   (IF-S5-02)
+ *	              one bit in flg_obstacle            (IF-S5-01)
+ *	  6. beep on BLOCKED (1) and on clearing (2)     (beep.c, optional)
+ *	  7. timing statistics for A15, printed every 5 s
+ *
+ *	Safety rules (Week 6 design, Tribunal 1):
+ *	  - an invalid reading never produces CLEAR (a short run of bad
+ *	    readings holds the last state; after S5_FAULT_MS it is FAULT)
+ *	  - BLOCKED as soon as the filtered distance is <= S5_STOP_CM;
+ *	    CLEAR needs S5_CLEAR_COUNT filtered readings beyond S5_CLEAR_CM
+ *	  - no valid reading for S5_FAULT_MS -> FAULT (treat as STOP)
+ */
+
+#include "subsystem5.h"
+#include "drv_ultrasonic.h"
+
+/* Beep on BLOCKED (1) and on clearing (2).  1 = on, 0 = off.
+   With 0 you can delete beep.c; nothing else needs changing. */
+#define S5_BEEP		1
+
+#if S5_BEEP
+IMPORT ER	s5_beep_start(void);	/* beep.c */
+IMPORT void	s5_beep(INT n);
+#else
+#define s5_beep_start()	(E_OK)
+#define s5_beep(n)	((void)0)
+#endif
+
+/* Debug counters and timing (written only by us_task) */
+EXPORT volatile UW	s5_last_mm;
+EXPORT volatile UW	s5_ok_count;
+EXPORT volatile UW	s5_err_count;
+EXPORT S5_TIMING	s5_timing;
+
+/* IF-S5-02 data, protected by mtx_s5_range */
+LOCAL S5_RANGE	s5_range = { S5_DIST_BAD, S5_ST_INIT, S5_ERR_NONE, 0, 0 };
+
+LOCAL const char *state_str(UB st)
+{
+	switch (st) {
+	case S5_ST_CLEAR:	return "CLEAR";
+	case S5_ST_BLOCKED:	return "BLOCKED";
+	case S5_ST_FAULT:	return "FAULT";
+	default:		return "INIT";
+	}
+}
+
+LOCAL const char *err_str(UB e)
+{
+	switch (e) {
+	case S5_ERR_NO_ECHO:		return "no echo";
+	case S5_ERR_STUCK_HIGH:		return "echo stuck high";
+	case S5_ERR_OUT_OF_RANGE:	return "out of range";
+	case S5_ERR_TIMER:		return "timer";
+	default:			return "ok";
+	}
+}
+
+/* Driver result -> 9-bit distance code.  Exported for the unit test. */
+EXPORT UH s5_dist_code(ER er, UW dist_mm)
+{
+	UW cm;
+
+	if (er == US_ERR_NO_FALL) {
+		return S5_DIST_NONE;		/* echo too long: nothing there */
+	}
+	if (er != US_OK) {
+		return S5_DIST_BAD;		/* no echo / overlap / timer */
+	}
+	cm = (dist_mm + 5) / 10;		/* round to nearest cm */
+	if (cm < 1) {
+		cm = 1;				/* 0 is reserved for BAD */
+	}
+	if (cm > S5_DIST_MAX_CM) {
+		cm = S5_DIST_MAX_CM;		/* 511 is reserved for NONE */
+	}
+	return (UH)cm;
+}
+
+/* Driver result -> S5_ERR_xxx reason.  Exported for the unit test. */
+EXPORT UB s5_err_code(ER er)
+{
+	switch (er) {
+	case US_OK:		return S5_ERR_NONE;
+	case US_ERR_NO_RISE:	return S5_ERR_NO_ECHO;
+	case US_ERR_BUSY:	return S5_ERR_STUCK_HIGH;
+	case US_ERR_NO_FALL:	return S5_ERR_OUT_OF_RANGE;
+	default:		return S5_ERR_TIMER;
+	}
+}
+
+/* Median of n codes (n <= 8).  Even n -> the lower middle value, i.e. the
+   CLOSER one, so the filter errs towards stopping.  Exported for the test. */
+EXPORT UH s5_median(const UH *v, UW n)
+{
+	UH	t[8];
+	UW	i, j;
+	UH	x;
+
+	if (n == 0) {
+		return S5_DIST_BAD;
+	}
+	if (n > 8) {
+		n = 8;
+	}
+	for (i = 0; i < n; i++) {		/* insertion sort, n is tiny */
+		x = v[i];
+		for (j = i; j > 0 && t[j - 1] > x; j--) {
+			t[j] = t[j - 1];
+		}
+		t[j] = x;
+	}
+	return (n & 1) ? t[n / 2] : t[n / 2 - 1];
+}
+
+/* IF-S5-02: callable from any task */
+EXPORT ER s5_get_range(S5_RANGE *out)
+{
+	ER er;
+
+	if (out == NULL) {
+		return E_PAR;
+	}
+	er = tk_loc_mtx(mtx_s5_range, 5);	/* bounded wait, ms */
+	if (er < E_OK) {
+		return er;
+	}
+	*out = s5_range;
+	tk_unl_mtx(mtx_s5_range);
+	return E_OK;
+}
+
+EXPORT UW s5_range_age_ms(const S5_RANGE *r)
+{
+	SYSTIM now;
+
+	tk_get_tim(&now);
+	return (UW)(now.lo - r->t_ms);
+}
+
+LOCAL void publish(UH code, UB state, UB err, UW echo_us, UW t_ms)
+{
+	tk_loc_mtx(mtx_s5_range, TMO_FEVR);	/* held for a 12-byte copy only */
+	s5_range.dist_cm = code;
+	s5_range.state   = state;
+	s5_range.err     = err;
+	s5_range.echo_us = echo_us;
+	s5_range.t_ms    = t_ms;
+	tk_unl_mtx(mtx_s5_range);
+}
+
+LOCAL void set_state_flag(UB state)
+{
+	UINT bit = (state == S5_ST_CLEAR)   ? S5_FLG_CLEAR :
+		   (state == S5_ST_BLOCKED) ? S5_FLG_BLOCKED : S5_FLG_FAULT;
+
+	/* Set the new bit first, then clear the others: a task polling
+	   S5_FLG_STOP never sees "no bit" during a CLEAR->BLOCKED change. */
+	tk_set_flg(flg_obstacle, bit);
+	tk_clr_flg(flg_obstacle, (UINT)~(S5_FLG_ALL & ~bit));
+}
+
+LOCAL void timing_report(void)
+{
+	tm_printf((UB*)"ultrasonic: timing  pings=%d  ping max %d us  period max %d ms"
+		  "  valid-gap max %d ms  decide max %d us  -> worst data age ~%d ms\n",
+		  s5_timing.pings, s5_timing.meas_us_max, s5_timing.period_ms_max,
+		  s5_timing.valid_gap_ms_max, s5_timing.decide_us_max,
+		  s5_timing.period_ms_max + (s5_timing.decide_us_max + 999) / 1000);
+}
+
+EXPORT void us_task(INT stacd, void *exinf)
+{
+	US_READING	r;
+	ER		er;
+	ER		last_er = E_OK;
+	UW		err_run = 0;
+	UH		code, filt = S5_DIST_BAD;
+	UB		err;
+	UB		state = S5_ST_INIT, new_state;
+	UW		clear_run = 0;
+	UW		print_div = 0;
+	SYSTIM		now;
+	UW		last_valid_ms, last_start_ms = 0, last_report_ms;
+	UH		win[S5_MEDIAN_LEN];
+	UW		win_n = 0, win_i = 0;
+	UW		t_start_us, t_end_us, us;
+
+	(void)stacd; (void)exinf;
+
+	er = us_init();
+	while (er < E_OK) {
+		/* repeat, so it is seen even if the terminal connects late */
+		tm_printf((UB*)"ultrasonic: init failed: %s\n", us_err_str(er));
+		set_state_flag(S5_ST_FAULT);
+		tk_dly_tsk(1000);
+		er = us_init();
+	}
+	if (s5_beep_start() < E_OK) {
+		tm_printf((UB*)"ultrasonic: beep not started\n");
+	}
+	tm_printf((UB*)"ultrasonic: HC-SR04 ready  Trig=GP%d  Echo=GP%d  stop<=%dcm  median of %d\n",
+		  S5_US_TRIG_PIN, S5_US_ECHO_PIN, S5_STOP_CM, S5_MEDIAN_LEN);
+
+	tk_get_tim(&now);
+	last_valid_ms  = now.lo;
+	last_report_ms = now.lo;
+
+	while (1) {
+		/* --- 1. measure (timed) --- */
+		tk_get_tim(&now);
+		if (s5_timing.pings > 0 &&
+		    (UW)(now.lo - last_start_ms) > s5_timing.period_ms_max) {
+			s5_timing.period_ms_max = (UW)(now.lo - last_start_ms);
+		}
+		last_start_ms = now.lo;
+
+		r.pulse_us = 0;
+		r.dist_mm  = 0;
+		t_start_us = us_time_us();
+		er = us_measure(&r);
+		t_end_us = us_time_us();
+		us = (UW)(t_end_us - t_start_us);
+		s5_timing.pings++;
+		s5_timing.meas_us_last = us;
+		if (us > s5_timing.meas_us_max) {
+			s5_timing.meas_us_max = us;
+		}
+
+		tk_get_tim(&now);
+		code = s5_dist_code(er, r.dist_mm);
+		err  = s5_err_code(er);
+
+		/* --- 2. filter + decide --- */
+		new_state = state;
+		if (code == S5_DIST_BAD) {
+			if ((UW)(now.lo - last_valid_ms) >= S5_FAULT_MS) {
+				new_state = S5_ST_FAULT;
+				win_n = 0;		/* old readings are stale now */
+			}
+			clear_run = 0;			/* never move towards CLEAR */
+		} else {
+			if ((UW)(now.lo - last_valid_ms) > s5_timing.valid_gap_ms_max) {
+				s5_timing.valid_gap_ms_max = (UW)(now.lo - last_valid_ms);
+			}
+			last_valid_ms = now.lo;
+
+			win[win_i] = code;
+			win_i = (win_i + 1) % S5_MEDIAN_LEN;
+			if (win_n < S5_MEDIAN_LEN) {
+				win_n++;
+			}
+			filt = s5_median(win, win_n);
+
+			if (filt <= S5_STOP_CM) {
+				new_state = S5_ST_BLOCKED;
+				clear_run = 0;
+			} else if (filt > S5_CLEAR_CM) {
+				if (++clear_run >= S5_CLEAR_COUNT) {
+					new_state = S5_ST_CLEAR;
+				}
+			} else {
+				/* hysteresis band: keep CLEAR/BLOCKED as is,
+				   but never stay in INIT/FAULT on a close object */
+				clear_run = 0;
+				if (state == S5_ST_INIT || state == S5_ST_FAULT) {
+					new_state = S5_ST_BLOCKED;
+				}
+			}
+		}
+
+		/* --- 3. publish: data first, then the flag --- */
+		publish((code == S5_DIST_BAD) ? S5_DIST_BAD : filt,
+			new_state, err, (er == US_OK) ? r.pulse_us : 0, now.lo);
+		if (new_state != state) {
+			set_state_flag(new_state);
+		}
+		us = (UW)(us_time_us() - t_end_us);
+		if (us > s5_timing.decide_us_max) {
+			s5_timing.decide_us_max = us;
+		}
+
+		/* --- 4. report the change, beep --- */
+		if (new_state != state) {
+			tm_printf((UB*)"ultrasonic: >>> %s -> %s  (filtered %d cm, raw %d, %s)\n",
+				  state_str(state), state_str(new_state), filt, code, err_str(err));
+			if (new_state == S5_ST_BLOCKED) {
+				s5_beep(1);
+			} else if (new_state == S5_ST_CLEAR && state == S5_ST_BLOCKED) {
+				s5_beep(2);
+			}
+			state = new_state;
+		}
+
+		/* --- 5. debug output --- */
+		if (er == US_OK) {
+			s5_last_mm = r.dist_mm;
+			s5_ok_count++;
+			err_run = 0;
+			if (state != S5_ST_CLEAR && clear_run > 0) {
+				/* show every reading of the BLOCKED -> CLEAR count */
+				print_div = 0;
+				tm_printf((UB*)"ultrasonic: %4d.%d cm  filtered %d cm  %s  (clear %d/%d)\n",
+					  r.dist_mm / 10, r.dist_mm % 10, filt, state_str(state),
+					  clear_run, S5_CLEAR_COUNT);
+			} else if (++print_div >= 5) {	/* 2 lines per second */
+				print_div = 0;
+				tm_printf((UB*)"ultrasonic: %4d.%d cm  filtered %d cm  %s\n",
+					  r.dist_mm / 10, r.dist_mm % 10, filt, state_str(state));
+			}
+		} else {
+			s5_err_count++;
+			/* when the error starts, then once per second */
+			if (er != last_er || ++err_run >= 1000 / S5_US_PERIOD_MS) {
+				tm_printf((UB*)"ultrasonic: %s %s  (Trig=GP%d Echo=GP%d, echo pin=%d, ok=%d err=%d)\n",
+					  (code == S5_DIST_NONE) ? "INFO" : "ERROR",
+					  us_err_str(er), S5_US_TRIG_PIN, S5_US_ECHO_PIN,
+					  gpio_get_val(S5_US_ECHO_PIN), s5_ok_count, s5_err_count);
+				err_run = 0;
+			}
+		}
+		last_er = er;
+
+		if ((UW)(now.lo - last_report_ms) >= S5_TIMING_REPORT_MS) {
+			last_report_ms = now.lo;
+			timing_report();
+		}
+
+		tk_dly_tsk(S5_US_PERIOD_MS);
+	}
+}

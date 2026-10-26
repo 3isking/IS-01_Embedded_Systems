@@ -1,0 +1,65 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Pico: Build",
+			"type": "process",
+			"command": "wsl.exe",
+			"args": ["bash", "./tools/vscode/build.sh"],
+			"options": { "cwd": "${workspaceFolder}" },
+			"group": { "kind": "build", "isDefault": true },
+			"problemMatcher": {
+				"base": "$gcc",
+				"fileLocation": ["relative", "${workspaceFolder}/build_make"]
+			}
+		},
+		{
+			"label": "Pico: Build TEST=1",
+			"type": "process",
+			"command": "wsl.exe",
+			"args": ["bash", "./tools/vscode/build.sh", "TEST=1"],
+			"options": { "cwd": "${workspaceFolder}" },
+			"group": "build",
+			"problemMatcher": {
+				"base": "$gcc",
+				"fileLocation": ["relative", "${workspaceFolder}/build_make"]
+			}
+		},
+		{
+			"label": "Pico: Clean",
+			"type": "process",
+			"command": "wsl.exe",
+			"args": ["bash", "-c", "cd build_make && make clean && make clean TEST=1"],
+			"options": { "cwd": "${workspaceFolder}" },
+			"problemMatcher": []
+		},
+		{
+			"label": "Pico: Flash",
+			"type": "process",
+			"command": "powershell.exe",
+			"args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\tools\\vscode\\flash.ps1",
+				 "-Pattern", "mtk3pico_smp1_usb_cdc_wifi.uf2"],
+			"problemMatcher": []
+		},
+		{
+			"label": "Pico: Flash TEST=1",
+			"type": "process",
+			"command": "powershell.exe",
+			"args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\tools\\vscode\\flash.ps1",
+				 "-Pattern", "mtk3pico_smp1_usb_cdc_wifi_test.uf2"],
+			"problemMatcher": []
+		},
+		{
+			"label": "Pico: Build + Flash",
+			"dependsOrder": "sequence",
+			"dependsOn": ["Pico: Build", "Pico: Flash"],
+			"problemMatcher": []
+		},
+		{
+			"label": "Pico: Build + Flash TEST=1",
+			"dependsOrder": "sequence",
+			"dependsOn": ["Pico: Build TEST=1", "Pico: Flash TEST=1"],
+			"problemMatcher": []
+		}
+	]
+}
