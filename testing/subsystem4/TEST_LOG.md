@@ -1,6 +1,6 @@
 # Subsystem 4 — test log
 
-**Subsystem:** Monitor (example)  ·  **Student ID:** <student ID>  ·  **Code:** `app_program/subsystem4/`
+**Subsystem:** Terrain sensing  ·  **Student ID:** <student ID>  ·  **Code:** `app_program/subsystem4/`
 
 See `testing/README.md` for how to run tests and record results.
 
@@ -10,10 +10,15 @@ Define a test here before running it. Test IDs never change.
 
 | ID | What is tested | Requirement / interface | Method | Steps / how | Expected result |
 |---|---|---|---|---|---|
-| S4-U01 | message buffer max line = S4_SUMMARY_MAX | IF-03 | auto | `subsystem4_test.c` | `[TEST] S4-U01 PASS` |
-| S4-U02 | LED pauses and resumes every 6 reports | IF-05 | manual | 1. Flash normal image. 2. Watch LED and console ~20 s. | console shows "LED task paused"/"resumed"; LED stops/starts |
+| S4-U03 | stationary level calibration | terrain algorithm | auto | `subsystem4_test.c`: 25 synthetic samples | `[TEST] S4-U03 PASS` |
+| S4-U04 | failed sensor invalidates output | terrain algorithm | auto | `subsystem4_test.c`: invalid sample after calibration | `[TEST] S4-U04 PASS` |
+| S4-H01 | calibration, hump transitions, filtering, recovery, faults, saturation, clock rollover, fake odometry | terrain algorithm | host | `bash tools/test_terrain.sh` | `All terrain tests passed.` |
+| S4-HW01 | real LSM303D readings and reconnect | I2C1 GP2/GP3 | manual | Flash; calibrate level; tilt; unplug/reconnect sensor | pitch responds, invalid on disconnect, recovery at original level |
 
-*Method:* **auto** = `TEST_CHECK` in code, result printed on the console;
+S4-U01 and S4-U02 are retired with the monitor template; their IDs are not reused.
+
+*Method:* **host** = executable run on the development computer;
+**auto** = `TEST_CHECK` in code, result printed on the console;
 **manual** = a person observes the result (LED, scope, meter, phone app…).
 
 ## Results
@@ -22,4 +27,6 @@ Add a new row for every run. Never edit or delete old rows.
 
 | Date | Test ID | Commit | Tester | Result | Log / evidence | Notes |
 |---|---|---|---|---|---|---|
-| YYYY-MM-DD | S4-U01 | `abc1234` | | PASS / FAIL | `logs/YYYY-MM-DD_….txt` | |
+| 2026-10-26 | S4-H01 | working tree | coding assistant | PASS | `logs/terrain-host.txt` | Host algorithm tests only; not a hardware result. |
+
+S4-U03/S4-U04 and S4-HW01 have not been executed on hardware.

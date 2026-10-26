@@ -190,9 +190,9 @@ void __attribute__((weak, noreturn)) panic(const char *format, ...)
     __builtin_unreachable();
 }
 
-/* gpio.c contains optional SDK IRQ registration entry points.  The CYW43
- * polling port never calls them; weak stubs keep the GPIO implementation
- * independent from the SDK's vector-table machinery. */
+/* gpio.c contains optional SDK IRQ registration entry points. The CYW43
+ * polling port never registers GPIO handlers; weak stubs keep those optional
+ * entry points independent from the SDK's vector-table machinery. */
 void __attribute__((weak)) irq_add_shared_handler(uint num,
         irq_handler_t handler, uint8_t order_priority)
 {
@@ -201,8 +201,4 @@ void __attribute__((weak)) irq_add_shared_handler(uint num,
 void __attribute__((weak)) irq_remove_handler(uint num, irq_handler_t handler)
 {
     (void)num; (void)handler;
-}
-void __attribute__((weak)) irq_set_enabled(uint num, bool enabled)
-{
-    (void)num; (void)enabled;
 }

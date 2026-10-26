@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Build micro T-Kernel firmware from VS Code (runs inside WSL).
+# Build micro T-Kernel firmware from VS Code (macOS, Linux or WSL).
 # Usage: bash tools/vscode/build.sh [make options]   e.g.  TEST=1   or   clean
 set -e
 cd "$(dirname "$0")/../../build_make"
 
-# --- Pico C SDK: use $PICO_SDK_PATH, else ~/pico/pico-sdk, else the one the
-#     Raspberry Pi Pico VS Code extension installed in C:\Users\<you>\.pico-sdk
+# --- Pico C SDK: explicit environment, local SDK, then extension installs.
+# Prefer the tested 2.3.1 extension SDK before other installed versions.
 if [ -z "$PICO_SDK_PATH" ] || [ ! -f "$PICO_SDK_PATH/pico_sdk_init.cmake" ]; then
 	PICO_SDK_PATH=""
-	for c in "$HOME/pico/pico-sdk" $(ls -d /mnt/c/Users/*/.pico-sdk/sdk/* 2>/dev/null | sort -V -r); do
+	for c in "$HOME/pico/pico-sdk" "$HOME/.pico-sdk/sdk/2.3.1" "$HOME"/.pico-sdk/sdk/* /mnt/c/Users/*/.pico-sdk/sdk/*; do
 		if [ -f "$c/pico_sdk_init.cmake" ]; then PICO_SDK_PATH="$c"; break; fi
 	done
 fi
 if [ -z "$PICO_SDK_PATH" ]; then
-	echo "ERROR: Pico SDK not found. In WSL run:"
+	echo "ERROR: Pico SDK not found. Install it with the Pico extension or run:"
 	echo "  mkdir -p ~/pico && cd ~/pico && git clone --branch 2.2.0 https://github.com/raspberrypi/pico-sdk.git"
 	echo "  cd pico-sdk && git submodule update --init lib/tinyusb lib/cyw43-driver"
 	exit 1
@@ -32,12 +32,15 @@ missing=""
 command -v make >/dev/null || missing="$missing make"
 command -v c++  >/dev/null || missing="$missing g++"
 if ! command -v arm-none-eabi-gcc >/dev/null; then
-	tc=$(ls -d "$HOME"/tools/arm-gnu-toolchain-*/bin 2>/dev/null | sort -V | tail -1)
-	if [ -n "$tc" ]; then export PATH="$tc:$PATH"; else missing="$missing gcc-arm-none-eabi"; fi
+	for tc in "$HOME/.pico-sdk/toolchain/15_2_Rel1/bin" "$HOME"/.pico-sdk/toolchain/*/bin "$HOME"/tools/arm-gnu-toolchain-*/bin; do
+		if [ -x "$tc/arm-none-eabi-gcc" ]; then export PATH="$tc:$PATH"; break; fi
+	done
+	command -v arm-none-eabi-gcc >/dev/null || missing="$missing gcc-arm-none-eabi"
 fi
 if [ -n "$missing" ]; then
 	echo "ERROR: missing tools:$missing"
-	echo "  In WSL run:  sudo apt update && sudo apt install -y$missing"
+	echo "  Linux/WSL: sudo apt update && sudo apt install -y$missing"
+	echo "  macOS: install Xcode command-line tools and the Pico extension's Arm toolchain."
 	exit 1
 fi
 
@@ -54,4 +57,11 @@ fi
 echo "SDK:      $PICO_SDK_PATH"
 echo "Compiler: $(command -v arm-none-eabi-gcc)"
 echo "make $*"
-make -j"$(nproc)" "$@"
+if command -v nproc >/dev/null; then
+	jobs=$(nproc)
+elif command -v sysctl >/dev/null; then
+	jobs=$(sysctl -n hw.ncpu)
+else
+	jobs=8
+fi
+make -j"$jobs" "$@"

@@ -1,15 +1,29 @@
 ﻿Debug
 Release
 
-# Build artifacts
+# Generated build output (keep Makefiles and VS Code task definitions tracked)
+/build/
+/cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+compile_commands.json
+build.ninja
+.ninja_deps
+.ninja_log
 *.elf
 *.uf2
 *.map
 *.o
 *.d
+*.bin
+*.hex
+*.lst
+*.su
 build_make/tools/elf2uf2
 tools/elf2uf2/elf2uf2
 build_make/.build_profile
+build_make/tools/.sdk_path
 
 # Real WiFi credentials -- never commit these. Copy config/wifi_secrets.example.h
 # to config/wifi_secrets.h and fill in your own network's SSID/password.
