@@ -21,10 +21,17 @@
 #include "wifi_secrets.h"
 #include "mqtt_utk.h"
 #include <tm/tmonitor.h>
+#include "../../../../app_program/subsystem1/telemetry_net.h"
 
-#define MQTT_UTK_HEARTBEAT_MS   5000
+#define MQTT_UTK_HEARTBEAT_MS   1000	/* 1 Hz heartbeat */
 #define MQTT_UTK_KEEPALIVE_S    60
 #define MQTT_UTK_RETRY_MS       3000
+
+/* Telemetry (Buddy 1): published from this task every 200 ms */
+#define MQTT_UTK_TELEM_MS       200	/* 5 Hz */
+#define MQTT_UTK_TELEM_EVT_MAX  4	/* events per tick, keeps this task short */
+#define TOPIC_TELEM             "robot/IS01/telemetry"
+#define TOPIC_EVENT             "robot/IS01/event"
 
 /* Inbound message staging. A publish arrives as one topic callback followed by
  * one or more data callbacks, so the topic has to be kept until the fragment
@@ -44,6 +51,7 @@ static u16_t		rx_len;
 static u8_t		rx_truncated;
 
 static void heartbeat_timeout(void *arg);
+static void telem_timeout(void *arg);
 
 /* mqtt.c NUL-terminates the topic before handing it over, but it is only
  * valid for the duration of this call -- copy it out. */
@@ -127,6 +135,36 @@ static void heartbeat_timeout(void *arg)
 	sys_timeout(MQTT_UTK_HEARTBEAT_MS, heartbeat_timeout, NULL);
 }
 
+/* Telemetry: one status snapshot + up to MQTT_UTK_TELEM_EVT_MAX queued
+ * events per tick. The JSON comes from telemetry.c (telemetry_net.h), so
+ * this file still needs no tk/tkernel.h. Re-arms itself like the heartbeat. */
+static void telem_timeout(void *arg)
+{
+	char	buf[160];
+	int	len;
+	int	n = 0;
+
+	(void)arg;
+
+	if(mqtt_client_is_connected(client)) {
+		len = telem_net_status_json(buf, (int)sizeof(buf));
+		if(len > 0) {
+			(void)mqtt_publish(client, TOPIC_TELEM, buf, (u16_t)len,
+					   0 /* qos */, 0 /* retain */,
+					   publish_done_cb, NULL);
+		}
+		while(n < MQTT_UTK_TELEM_EVT_MAX
+		      && (len = telem_net_event_json(buf, (int)sizeof(buf))) > 0) {
+			(void)mqtt_publish(client, TOPIC_EVENT, buf, (u16_t)len,
+					   0 /* qos */, 0 /* retain */,
+					   publish_done_cb, NULL);
+			n++;
+		}
+	}
+
+	sys_timeout(MQTT_UTK_TELEM_MS, telem_timeout, NULL);
+}
+
 static void retry_timeout(void *arg)
 {
 	(void)arg;
@@ -172,6 +210,10 @@ static void connection_cb(mqtt_client_t *c, void *arg, mqtt_connection_status_t 
 		 * MEMP_SYS_TIMEOUT slot until the pool is exhausted. */
 		sys_untimeout(heartbeat_timeout, NULL);
 		sys_timeout(MQTT_UTK_HEARTBEAT_MS, heartbeat_timeout, NULL);
+
+		/* Telemetry chain: same drop-then-arm pattern as the heartbeat */
+		sys_untimeout(telem_timeout, NULL);
+		sys_timeout(MQTT_UTK_TELEM_MS, telem_timeout, NULL);
 	} else {
 		/* mqtt_client_connect() reconnects on its own for a dropped
 		 * keepalive; a rejected/never-established connection does not
