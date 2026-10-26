@@ -91,4 +91,8 @@
 
 #define LWIP_DEBUG                  0
 
+/* MQTT send queue: lwIP's default is 256 bytes, too small for a telemetry
+ * snapshot plus a few events in one 200 ms tick (telemetry, Buddy 1). */
+#define MQTT_OUTPUT_RINGBUF_SIZE    1024
+
 #endif /* LWIP_LWIPOPTS_H */

@@ -33,6 +33,26 @@ EXPORT void subsystem2_test(void)
 		   rmpf.frbcnt <= S2_POOL_COUNT,
 		   "free slots and free blocks within pool size");
 
+    /* No movement: exercise deadlines with both commanded duties at zero.
+       The motor demo is disabled automatically in APP_TEST builds. */
+    motor_stop();
+    motor_feedback_t feedback = motor_get_feedback();
+    TEST_CHECK("S2-M01", feedback.status == MOTOR_STOPPED &&
+               feedback.commanded_left_duty_percent == 0.0f &&
+               feedback.commanded_right_duty_percent == 0.0f &&
+               !feedback.measured_motion_available,
+               "motor starts stopped with no measured motion");
+    TEST_CHECK("S2-M02", motor_run_for(0.0f, 0.0f, 50),
+               "zero-output timed command accepted");
+    tk_dly_tsk(100);
+    /* Feedback also services expiry; this checks deadline semantics,
+       not the motor task scheduling latency. */
+    feedback = motor_get_feedback();
+    TEST_CHECK("S2-M03", feedback.status == MOTOR_FINISHED &&
+               !feedback.timed_command && feedback.remaining_ms == 0,
+               "elapsed command reports finished");
+    motor_stop();
+
 	TEST_SUMMARY("subsystem2");
 }
 

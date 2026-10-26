@@ -1,5 +1,6 @@
 {
 	"recommendations": [
+		"raspberry-pi.raspberry-pi-pico",
 		"ms-vscode.cpptools",
 		"ms-vscode.vscode-serial-monitor",
 		"ms-vscode-remote.remote-wsl"

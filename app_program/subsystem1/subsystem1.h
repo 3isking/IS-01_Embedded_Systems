@@ -16,6 +16,8 @@
 #define S1_LED_PIN	19		/* GP19: LED + 330R resistor to GND */
 #define S1_TICK_MS	250		/* LED toggles every tick */
 
+#define S1_PRI_TELEM_STUB	13	/* telemetry test stub (TELEM_STUB in telemetry.h) */
+
 /* IF-05: the LED task's ID, so subsystem 4 may pause/resume it */
 IMPORT ID	tid_led;
 

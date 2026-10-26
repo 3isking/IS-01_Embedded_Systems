@@ -1,6 +1,6 @@
 /*
  *	subsystem2.c
- *	Subsystem 2 -- Producer: creates its objects and starts its task.
+ *	Subsystem 2 -- Motors plus the existing sample producer interface.
  *
  *	APIs shown: tk_cre_sem, tk_cre_mpf
  */
@@ -33,7 +33,8 @@ EXPORT ER subsystem2_init(void)
 	cmpf.mpfcnt = S2_POOL_COUNT;		/* number of blocks */
 	cmpf.blfsz  = sizeof(SAMPLE_MSG);	/* size of one block */
 	mpf_samples = tk_cre_mpf(&cmpf);
-	return (mpf_samples < E_OK) ? mpf_samples : E_OK;
+	if (mpf_samples < E_OK) return mpf_samples;
+	return motor_init() ? E_OK : E_SYS;
 }
 
 EXPORT ER subsystem2_start(void)
@@ -41,5 +42,7 @@ EXPORT ER subsystem2_start(void)
 	/* Pinned to core 1 (TP_PRC2): samples cross to subsystem 3 on core 0 */
 	ID tid = app_start_task(producer_task, S2_PRI_PRODUCER, TP_PRC2,
 				"producer_task");
+	if (tid < E_OK) return tid;
+	tid = app_start_task(motor_task, S2_PRI_MOTOR, TP_PRC2, "motor_task");
 	return (tid < E_OK) ? tid : E_OK;
 }
