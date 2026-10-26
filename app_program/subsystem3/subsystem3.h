@@ -10,6 +10,10 @@
 #define SUBSYSTEM3_H
 
 #include "../app.h"
+#include <stdio.h>
+#include "pico/stdlib.h"
+#include "../../device/adc/adc.h"
+#include "hardware/irq.h"
 
 #define S3_PRI_CONSUMER		16	/* priority band 16-17 (TEAM.md) */
 #define S3_BATCH_SIZE		5	/* report to subsystem 4 every N samples */
