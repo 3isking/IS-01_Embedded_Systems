@@ -124,6 +124,10 @@ LINK := arm-none-eabi-gcc
 SIZE := arm-none-eabi-size
 E2U := tools/elf2uf2
 
+# Subsystem 4's terrain calculations use single-precision libm functions.
+# Libraries must be linked AFTER the object files (see makefile).
+LDLIBS += -lm
+
 # Fail early, with a readable message, when the cross compiler is not on PATH.
 ifneq ($(MAKECMDGOALS),clean)
 ifeq ($(shell command -v $(GCC) 2>/dev/null),)
@@ -154,6 +158,7 @@ $(EXE_FILE).elf: | $(E2U)
 
 CFLAGS := -mcpu=cortex-m0plus -mthumb -ffreestanding\
     -std=gnu11 \
+    -ffunction-sections -fdata-sections \
     -O2 -g3 \
     -MMD -MP \
     -mfloat-abi=soft \
@@ -163,8 +168,10 @@ ASFLAGS := -mcpu=cortex-m0plus -mthumb -ffreestanding\
     -O2 -g3 \
     -MMD -MP \
 
+# Discard unused library sections in every profile, including UART-only:
+# libm pulls in newlib's errno state, whose unused stdio hooks need OS syscalls.
 LFLAGS := -mcpu=cortex-m0plus -mthumb -ffreestanding \
-    -nostartfiles \
+    -nostartfiles -Wl,--gc-sections \
     -O2 -g3 \
     -mfloat-abi=soft \
 
@@ -348,8 +355,7 @@ CFLAGS += -DTM_WIFI_CYW43=1 -DCYW43_LWIP=$(if $(filter lwip,$(NET)),1,0) -DCYW43
           -DCYW43_DEFAULT_PIN_WL_HOST_WAKE=24u \
           -DCYW43_DEFAULT_PIN_WL_CLOCK=29u \
           -DCYW43_DEFAULT_PIN_WL_CS=25u \
-          -DNDEBUG -ffunction-sections -fdata-sections $(WIFI_INCLUDES)
-LFLAGS += -Wl,--gc-sections
+          -DNDEBUG $(WIFI_INCLUDES)
 
 OBJS += $(WIFI_LOCAL_OBJS) $(CYW43_OBJS)
 C_DEPS += $(WIFI_LOCAL_OBJS:.o=.d) $(CYW43_OBJS:.o=.d)

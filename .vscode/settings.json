@@ -1,0 +1,4 @@
+{
+    "raspberry-pi-pico.cmakeAutoConfigure": false,
+    "cmake.configureOnOpen": false
+}
