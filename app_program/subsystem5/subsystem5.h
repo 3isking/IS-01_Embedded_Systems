@@ -13,46 +13,7 @@
 #include "../app.h"
 #include "s5_config.h"		/* ALL settings: pins, on/off, tuning */
 
-<<<<<<< HEAD
-/* Priorities follow the Week 6 task table (1 = most important; the kernel
-   uses 1-4).  Proposed bands, one per Week 6 rank:
-     P1 Motor 12-13 | P2 Line 14-15 | P3 Obstacle 16-17 (this subsystem)
-     P4 Terrain 18 | P5 Barcode 19 | P6 WiFi 20-21
-   The template's default bands in TEAM.md differ; the team agrees there. */
-#define S5_PRI_MAIN	16		/* Week 6 rank P3: band 16-17 */
-#define S5_PRI_US	16		/* us_task */
-#define S5_PRI_BEEP	17		/* beep_task (beep.c): below us_task */
-
-/* ---------------------------------------------------------------------
- *  BOARD: 1 = Cytron Maker Pi Pico (bench testing, now)
- *         0 = Cytron Robo Pico (team integration, Week 6 pin table)
- *  Changes the ultrasonic pins below and the buzzer pin in beep.c.
- * --------------------------------------------------------------------- */
-#define S5_BOARD_MAKER_PI_PICO	0	/* integrated robot: Robo Pico GP6/GP7 */
-
-/* ---------------------------------------------------------------------
- *  HC-SR04 pins.  Bench setup: Maker Pi Pico Grove 1 (GP0 / GP1).
- *    Grove white  (GP0) -> Trig      Grove yellow (GP1) -> Echo
- *    Grove red    (3V3) -> VCC       Grove black  (GND) -> GND
- *  Verified on the bench 2026-10-25 (yellow->Trig gave "no echo pulse").
- *  If you only get "no echo pulse", Trig/Echo are swapped: swap the
- *  two jumpers (or the two numbers below).
- *  GP0/GP1 cannot be used with CRASH_REPORT=1 or CONSOLE=uart.
- * --------------------------------------------------------------------- */
-#if S5_BOARD_MAKER_PI_PICO
-#define S5_US_TRIG_PIN		0	/* Grove 1 white */
-#define S5_US_ECHO_PIN		1	/* Grove 1 yellow */
-#else
-#define S5_US_TRIG_PIN		6	/* Week 6 pin table */
-#define S5_US_ECHO_PIN		7
-#endif
-
-#define S5_US_PERIOD_MS		100	/* ping interval, must be >= 60 */
-#define S5_US_MAX_RANGE_MM	3000	/* longer = longer worst-case busy wait */
-#define S5_US_RISE_TIMEOUT_US	5000	/* trigger -> Echo HIGH, normally ~0.5 ms */
-=======
 #define S5_PRI_MAIN	S5_PRI_US	/* template name */
->>>>>>> origin/main
 
 /* =====================================================================
  *  PUBLIC INTERFACE for other subsystems  (contract: INTERFACE.md)

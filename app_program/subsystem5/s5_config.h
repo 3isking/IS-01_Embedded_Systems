@@ -11,12 +11,13 @@
 #define S5_CONFIG_H
 
 /* =====================================================================
- *  1. PINS                       now: Maker Pi Pico    team car: Robo Pico
+ *  1. PINS   team car: Robo Pico  (bench values in brackets).
+ *     The integrated build checks Trig/Echo against robot_config.h.
  * ===================================================================== */
-#define S5_US_TRIG_PIN		0	/* Grove 1 WHITE wire       -> 6  */
-#define S5_US_ECHO_PIN		1	/* Grove 1 YELLOW wire      -> 7  */
-#define S5_SERVO_PIN		15	/* ESP-01 socket "GP15"     -> 15 */
-#define S5_BUZZER_PIN		18	/* on-board "BUZZER GP18"   -> 22 */
+#define S5_US_TRIG_PIN		6	/* Robo Pico, Week 6 table  (bench: 0, Grove 1 white) */
+#define S5_US_ECHO_PIN		7	/* via 10k/15k divider      (bench: 1, Grove 1 yellow) */
+#define S5_SERVO_PIN		15	/* Robo Pico servo header   (bench: 16, ESP-01 socket) */
+#define S5_BUZZER_PIN		22	/* Robo Pico buzzer         (bench: 18, on-board) */
 
 /* Notes
    - Trig/Echo swapped = "no echo pulse" error: swap the two numbers.
@@ -28,8 +29,9 @@
 /* =====================================================================
  *  2. FEATURES ON / OFF          1 = on, 0 = off
  * ===================================================================== */
-#define S5_BEEP			1	/* 1 beep BLOCKED, 2 beeps CLEAR (beep.c;
-					   with 0 you may delete beep.c)  */
+#define S5_BEEP			0	/* 1 beep BLOCKED, 2 beeps CLEAR (beep.c).
+					   0 = integrated robot: the report
+					   baseline has no buzzer             */
 #define S5_USE_SCAN		1	/* servo scan (scan.c, drv_servo.c)    */
 #define S5_SCAN_STARTUP		1	/* one test sweep at power-up          */
 #define S5_SCAN_ON_BLOCK	1	/* scan when BLOCKED starts -- BENCH
