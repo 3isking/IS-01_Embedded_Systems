@@ -1,7 +1,14 @@
-/* blink/main.c adapted to a micro T-Kernel task; no second main() or SDK runtime. */
-#include "subsystem4.h"
+/* Entry module adapted from INF2004/Proj/blink/main.c.
+ * The kernel calls subsystem4_init()/subsystem4_start(), not a second main().
+ * The original main loop runs in terrain_task; the kernel owns USB stdio,
+ * scheduling and startup of the other subsystems.
+ */
+#include "../app.h"
 #include "drv_lsm303d.h"
 #include "terrain_io.h"
+
+#define S4_PRI_TERRAIN 18
+#define S4_SAMPLE_MS   20
 
 static uint32_t now_ms(void)
 {
@@ -10,7 +17,7 @@ static uint32_t now_ms(void)
     return now.lo;
 }
 
-EXPORT void terrain_task(INT stacd, void *exinf)
+static void terrain_task(INT stacd, void *exinf)
 {
     (void)stacd;
     (void)exinf;
@@ -75,4 +82,31 @@ EXPORT void terrain_task(INT stacd, void *exinf)
         uint32_t remaining = elapsed < S4_SAMPLE_MS ? S4_SAMPLE_MS - elapsed : 0;
         tk_dly_tsk(remaining > CNF_TIMER_PERIOD ? remaining - CNF_TIMER_PERIOD : 1);
     }
+}
+
+EXPORT ER subsystem4_init(void)
+{
+    /* No shared kernel objects are needed yet. Keep sensor initialization,
+     * the 2 s USB settling delay and calibration inside the task, so they
+     * cannot block the application's two-phase subsystem startup. */
+    return E_OK;
+}
+
+EXPORT ER subsystem4_start(void)
+{
+    T_CTSK task = {0};
+    task.task = terrain_task;
+    task.itskpri = S4_PRI_TERRAIN;
+    task.stksz = TASK_STACK_SIZE;
+    task.tskatr = TA_HLNG | TA_RNG3; /* no affinity: either core */
+
+    ID tid = tk_cre_tsk(&task);
+    if (tid < E_OK) return tid;
+
+    ER er = tk_sta_tsk(tid, 0);
+    if (er < E_OK) {
+        /* Do not leak a dormant task or report success if starting fails. */
+        tk_del_tsk(tid);
+    }
+    return er;
 }

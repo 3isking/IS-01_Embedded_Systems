@@ -4,7 +4,7 @@
  *	Record results in testing/subsystem4/TEST_LOG.md.
  */
 
-#include "subsystem4.h"
+#include "../app.h"
 #include "terrain.h"
 #include "../test_report.h"
 

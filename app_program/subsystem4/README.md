@@ -6,17 +6,27 @@ Ported from `INF2004/Proj/blink`; the original project is unchanged.
 |---|---|
 | `terrain.c`, `terrain.h` | Copied unchanged: calibration, filtering, state machine, height estimation |
 | `terrain_io.c`, `terrain_io.h` | Copied unchanged: fake motor telemetry and a no-op output hook |
-| `main.c` | `task_terrain.c`: kernel task, monotonic kernel time, task delays and `tm_printf` |
+| `main.c` | `main.c`: kernel startup hooks and task, monotonic kernel time, task delays and `tm_printf` |
 | `lsm303d.c`, `lsm303d.h` | `drv_lsm303d.c/.h`: local RP2040 I2C1 driver, no Pico SDK runtime |
 | `tests/test_terrain.c` | `testing/subsystem4/test_terrain.c`: host regression tests |
 
 The original CMake build and standalone serial example are not compiled here.
-There must be no second `main()`: `subsystem4_start()` starts `terrain_task`.
+`main.c` is the entry module, but does not define a second bare-metal `main()`.
+The existing `app_main.c` calls `subsystem4_init()` and `subsystem4_start()`
+(declared in `app.h`); both hooks now live in this module. The start hook creates
+and starts the private `terrain_task`, returning creation/start errors to the
+caller and deleting the dormant task if starting fails.
+
+The task retains the original `blink/main.c` startup sequence: wait 2 seconds,
+initialize terrain and simulated motor state, then retry sensor initialization,
+calibrate and sample. The init hook intentionally does not delay or touch I2C,
+so it cannot hold up other subsystems during the kernel's initialization phase.
 Terrain runs at priority 18. The monitor template, alarm, summary buffer and
 LED pause/resume behavior have been removed. S3's example consumer no longer
 sends monitor messages; its sample/statistics processing remains intact.
-`subsystem4.c/.h` are required lifecycle hooks, and `subsystem4_test.c` now
-contains only terrain tests, not the old monitor tests.
+The redundant `subsystem4.c`, `subsystem4.h` and `task_terrain.c` files have been
+replaced by this single `main.c`. `subsystem4_test.c` contains terrain tests,
+not the old monitor tests.
 
 ## Wiring and behavior
 
