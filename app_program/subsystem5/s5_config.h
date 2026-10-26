@@ -11,13 +11,24 @@
 #define S5_CONFIG_H
 
 /* =====================================================================
- *  1. PINS   team car: Robo Pico  (bench values in brackets).
- *     The integrated build checks Trig/Echo against robot_config.h.
+ *  1. PINS
+ *     S5_BENCH  0 = TEAM ROBOT (Robo Pico)  -- commit/push with 0
+ *               1 = MY BENCH BOARD (Maker Pi Pico) -- local testing only
+ *     With 0 the build checks Trig/Echo against robot_config.h.
  * ===================================================================== */
-#define S5_US_TRIG_PIN		6	/* Robo Pico, Week 6 table  (bench: 0, Grove 1 white) */
-#define S5_US_ECHO_PIN		7	/* via 10k/15k divider      (bench: 1, Grove 1 yellow) */
-#define S5_SERVO_PIN		15	/* Robo Pico servo header   (bench: 16, ESP-01 socket) */
-#define S5_BUZZER_PIN		22	/* Robo Pico buzzer         (bench: 18, on-board) */
+#define S5_BENCH		1
+
+#if S5_BENCH == 0		/* --- team robot: Robo Pico, Week 6 pin table --- */
+#define S5_US_TRIG_PIN		6	/* Trig                              */
+#define S5_US_ECHO_PIN		7	/* Echo, via 10k/15k divider          */
+#define S5_SERVO_PIN		15	/* servo header                       */
+#define S5_BUZZER_PIN		22	/* on-board buzzer                    */
+#else				/* --- my bench: Maker Pi Pico --------------------- */
+#define S5_US_TRIG_PIN		0	/* Grove 1 WHITE wire                 */
+#define S5_US_ECHO_PIN		1	/* Grove 1 YELLOW wire                */
+#define S5_SERVO_PIN		17	/* ESP-01 socket "GP16"               */
+#define S5_BUZZER_PIN		18	/* on-board "BUZZER GP18"             */
+#endif
 
 /* Notes
    - Trig/Echo swapped = "no echo pulse" error: swap the two numbers.

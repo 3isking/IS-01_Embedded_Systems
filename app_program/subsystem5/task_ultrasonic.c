@@ -27,9 +27,15 @@
 #include "../robot_state.h"
 #include "../robot_config.h"
 
-/* Integrated robot: subsystem 5's pins must match the team pin map. */
+/* Integrated robot: subsystem 5's pins must match the team pin map.
+   S5_BENCH = 1 (Maker Pi Pico bench pins) skips the check, with a warning. */
+#if S5_BENCH == 0
 _Static_assert(S5_US_TRIG_PIN == ROBOT_US_TRIG_PIN && S5_US_ECHO_PIN == ROBOT_US_ECHO_PIN,
-               "Ultrasonic pins must match the integrated Robo Pico pin map");
+               "Ultrasonic pins must match the integrated Robo Pico pin map "
+               "(for the Maker Pi Pico bench set S5_BENCH 1 in s5_config.h)");
+#else
+#warning "S5_BENCH=1: Maker Pi Pico bench pins -- do NOT flash this build to the robot or commit S5_BENCH 1"
+#endif
 
 /* Feature switches S5_BEEP / S5_USE_SCAN / ... are in s5_config.h */
 #if S5_BEEP
