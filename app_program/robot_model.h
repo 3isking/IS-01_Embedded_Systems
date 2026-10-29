@@ -25,7 +25,7 @@ enum { ROBOT_RANGE_INIT, ROBOT_RANGE_CLEAR, ROBOT_RANGE_BLOCKED, ROBOT_RANGE_FAU
 
 typedef struct {
     uint32_t timestamp_ms;
-    uint16_t raw[3]; /* left/centre/right ADC codes */
+    uint16_t raw[3]; /* GP26 steering-left / GP27 steering-right / GP28 barcode */
     int16_t error;   /* -1000 left .. +1000 right, not a motor command */
     uint8_t state;
 } RobotLine;

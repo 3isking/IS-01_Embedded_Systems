@@ -6,9 +6,9 @@
 #define RIGHT_MOTOR_B 11
 
 // +1: A PWM/B LOW is vehicle-forward; -1 reverses that mapping.
-// Verify separately for each motor with wheels lifted before enabling drive.
+// Right motor is mirror-mounted opposite left motor, so +1/+1 spun in place.
 #define LEFT_FORWARD_POLARITY 1
-#define RIGHT_FORWARD_POLARITY 1
+#define RIGHT_FORWARD_POLARITY -1
 
 #define PWM_WRAP 12499u
 #define PWM_FREQUENCY_HZ 100.0f

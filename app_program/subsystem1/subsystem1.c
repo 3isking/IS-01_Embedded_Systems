@@ -1,5 +1,62 @@
 #include "subsystem1.h"
 #include "telemetry.h"
+#include "../robot_state.h"
+#include "../robot_config.h"
+
+/* Debug output belongs in a low-priority task, never the motor control loop.
+ * robot_snapshot releases its mutex before we format or print anything. */
+static void nav_status_task(INT stacd, void *exinf)
+{
+    (void)stacd; (void)exinf;
+    static const char *const modes[] = {
+        "INITIALISING", "DISARMED", "FOLLOWING", "LINE_WAIT", "OBSTACLE_HOLD", "FAULT_STOP"
+    };
+    static const char *const lines[] = {"INIT", "FOUND", "LOST", "BOTH_BLACK", "FAULT"};
+    static const char *const ranges[] = {"INIT", "CLEAR", "BLOCKED", "FAULT"};
+    for (;;) {
+        RobotSnapshot s;
+        ER er = robot_snapshot(&s);
+        if (er == E_OK) {
+            UW now = robot_now_ms();
+            const char *mode = s.mode < sizeof(modes) / sizeof(modes[0]) ? modes[s.mode] : "?";
+            const char *line = s.line.state < sizeof(lines) / sizeof(lines[0]) ? lines[s.line.state] : "?";
+            const char *range = s.range.state < sizeof(ranges) / sizeof(ranges[0]) ? ranges[s.range.state] : "?";
+            const char *wait = "NONE";
+            if (s.mode == ROBOT_INITIALISING) {
+                if (s.line.state == ROBOT_LINE_INIT) wait = "CAL_IR";
+                else if (s.line.state == ROBOT_LINE_AMBIGUOUS) wait = "BOTH_BLACK(air/black)";
+                else if (s.line.state != ROBOT_LINE_FOUND ||
+                         now - s.line.timestamp_ms > ROBOT_LINE_MAX_AGE_MS) wait = "IR_NOT_READY";
+                else if (s.range.state == ROBOT_RANGE_INIT) wait = "US_INIT";
+                else if (s.range.state == ROBOT_RANGE_BLOCKED) wait = "US_BLOCKED";
+                else if (s.range.state != ROBOT_RANGE_CLEAR || s.range.error ||
+                         !s.range.distance_cm ||
+                         now - s.range.timestamp_ms > ROBOT_RANGE_MAX_AGE_MS) wait = "US_NOT_READY";
+                else wait = "DWELL";
+            }
+            tm_printf((UB*)"NAV: drive=%u test=%u mode=%s wait=%s duty=%d/%d stop=%u [motor=%u line=%u range=%u system=%u] faults=%u\n",
+                      (UINT)(ROBOT_DRIVE_ENABLE && !APP_TEST), (UINT)APP_TEST, mode, wait,
+                      (INT)s.motor.left_duty, (INT)s.motor.right_duty, (UINT)s.stop_latched,
+                      (UINT)!!(s.stop_latched & ROBOT_FAULT_MOTOR),
+                      (UINT)!!(s.stop_latched & ROBOT_FAULT_LINE),
+                      (UINT)!!(s.stop_latched & ROBOT_FAULT_RANGE),
+                      (UINT)!!(s.stop_latched & ROBOT_FAULT_SYSTEM), (UINT)s.faults);
+            tm_printf((UB*)"NAV: IR GP26=%u GP27=%u barcode GP28=%u line=%s steer=%d age=%u ms | range=%u cm %s err=%u age=%u ms | motor age=%u ms gap_max=%u ms\n",
+                      (UINT)s.line.raw[0], (UINT)s.line.raw[1], (UINT)s.line.raw[2],
+                      line, (INT)s.line.error, (UINT)(now - s.line.timestamp_ms),
+                      (UINT)s.range.distance_cm, range, (UINT)s.range.error,
+                      (UINT)(now - s.range.timestamp_ms), (UINT)(now - s.motor.timestamp_ms),
+                      (UINT)s.motor_gap_max_ms);
+        } else {
+            tm_printf((UB*)"NAV: snapshot unavailable (%d); retrying next second\n", (INT)er);
+        }
+        tk_dly_tsk(1000);
+    }
+}
 
 EXPORT ER subsystem1_init(void) { return telemetry_init(); }
-EXPORT ER subsystem1_start(void) { return E_OK; } /* no stub/fake telemetry task */
+EXPORT ER subsystem1_start(void)
+{
+    ID tid = app_start_task(nav_status_task, 24, TP_PRC1, "nav_status");
+    return tid < E_OK ? tid : E_OK;
+}

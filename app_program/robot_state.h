@@ -4,7 +4,9 @@
 #include "robot_model.h"
 
 ER robot_state_init(void);
-ER robot_snapshot(RobotSnapshot *out); /* TMO_POL; caller must handle failure */
+ER robot_snapshot(RobotSnapshot *out); /* bounded 1-tick lock; check return */
+UB robot_stop_latched(void);          /* lock-free read of latched stop bits */
+BOOL robot_range_blocked(void);       /* lock-free read of current obstacle hold */
 UW robot_now_ms(void);                /* common monotonic 32-bit clock */
 void robot_wait_period(UW start_ms, UW period_ms, BOOL interruptible);
 void robot_set_motor_task(ID tid);

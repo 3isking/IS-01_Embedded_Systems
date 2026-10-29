@@ -207,7 +207,7 @@ LOCAL void publish(UH code, UB state, UB err, UW echo_us, UW t_ms)
 	{
 		RobotRange range = { .timestamp_ms = robot_now_ms(), .distance_cm = code,
 			.state = state, .error = (code == S5_DIST_BAD) ? err : 0 };
-		if (code != S5_DIST_BAD || state == S5_ST_FAULT || state == S5_ST_BLOCKED) {
+		if (code != S5_DIST_BAD || state == S5_ST_FAULT) {
 			(void)robot_publish_range(&range);
 		}
 	}

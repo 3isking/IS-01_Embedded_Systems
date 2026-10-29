@@ -3,6 +3,7 @@
 static ID state_mutex, stop_flag;
 static volatile ID motor_task_id;
 static volatile BOOL armed; /* sensor-triggered latches apply only once running */
+static volatile BOOL range_blocked;
 static RobotSnapshot state;
 
 UW robot_now_ms(void)
@@ -28,9 +29,11 @@ ER robot_state_init(void)
 {
     T_CMTX m = {0};
     T_CFLG f = {0};
-    m.mtxatr = TA_INHERIT;
+    m.mtxatr = TA_CEILING;
+    m.ceilpri = 1; /* ~1 us copy only; prevent USB/WiFi preemption while held */
     state = (RobotSnapshot){.mode = ROBOT_INITIALISING,
         .faults = ROBOT_FAULT_NETWORK | ROBOT_FAULT_TERRAIN};
+    range_blocked = FALSE;
     f.flgatr = TA_TFIFO | TA_WMUL;
     stop_flag = tk_cre_flg(&f);
     if (stop_flag < E_OK) return stop_flag;
@@ -50,8 +53,18 @@ void robot_request_stop(UB cause)
 
 static ER lock_state(void)
 {
-    return state_mutex > 0 ? tk_loc_mtx(state_mutex, TMO_POL) : E_OBJ;
+    /* Wait up to 1 tick so simultaneous SMP 10 ms wakeups do not spuriously
+     * fail with E_TMOUT while the other core copies RobotSnapshot. */
+    return state_mutex > 0 ? tk_loc_mtx(state_mutex, 1) : E_OBJ;
 }
+UB robot_stop_latched(void)
+{
+    T_RFLG flags;
+    if (stop_flag <= 0 || tk_ref_flg(stop_flag, &flags) < E_OK)
+        return ROBOT_FAULT_SYSTEM;
+    return (UB)flags.flgptn;
+}
+BOOL robot_range_blocked(void) { return range_blocked; }
 static void fault(UB mask, BOOL bad)
 {
     /* Only called while Mstate is held. Never overwrite another owner's bit. */
@@ -85,18 +98,22 @@ ER robot_publish_line(const RobotLine *line)
 ER robot_publish_range(const RobotRange *range)
 {
     if (!range) return E_PAR;
-    /* Wake/latch immediately once running. Before launch, motor control's
-     * readiness check simply refuses to start (e.g. hand near sensor). */
-    if (armed && (range->error || !range->distance_cm ||
-                  range->state == ROBOT_RANGE_BLOCKED ||
-                  range->state == ROBOT_RANGE_FAULT))
+    /* Hard range faults latch until reset; BLOCKED pauses and wakes motor_task
+     * immediately so motion resumes once ultrasonic returns to CLEAR. */
+    BOOL bad = range->error || !range->distance_cm ||
+               range->state == ROBOT_RANGE_FAULT;
+    if (armed && bad)
         robot_request_stop(ROBOT_FAULT_RANGE);
     ER er = lock_state();
     if (er < E_OK) return er;
     state.range = *range;
-    fault(ROBOT_FAULT_RANGE, range->error || !range->distance_cm ||
-                            range->state == ROBOT_RANGE_FAULT);
+    fault(ROBOT_FAULT_RANGE, bad);
+    range_blocked = !bad && range->state == ROBOT_RANGE_BLOCKED;
     tk_unl_mtx(state_mutex);
+    if (armed && range_blocked) {
+        ID tid = motor_task_id;
+        if (tid > 0 && tid != tk_get_tid()) tk_wup_tsk(tid);
+    }
     return E_OK;
 }
 ER robot_publish_terrain(const TerrainTelemetry *terrain)

@@ -1,7 +1,8 @@
 /* One owner for all three IR ADC channels, and the calibration button (GP20). This bring-up implementation samples
  * at 10 ms, not the report's unverified 1 ms barcode rate. No decoding is faked.
  * Register-level access avoids mixing Pico SDK headers with kernel headers.
- * No IRQ is used; calibration and classification run in task context. */
+ * No IRQ is used; calibration and classification run in task context.
+ * GP28 is sampled for barcode telemetry only; GP26/GP27 own steering. */
 #include "line_sensors.h"
 #include "../robot_state.h"
 #include "../robot_config.h"
@@ -65,6 +66,7 @@ static bool read_channels(uint16_t raw[3])
     return true;
 }
 
+#if !ROBOT_SKIP_IR_CALIBRATION
 static void button_setup(void)
 {
     gpio_set_pin(ROBOT_CAL_BUTTON_PIN, GPIO_MODE_IN);
@@ -89,7 +91,7 @@ static void wait_button_level(bool pressed)
 static void wait_button_press(const char *surface)
 {
     wait_button_level(false);
-    tm_printf((UB*)"LINE: put ALL THREE sensors over %s, then press the GP%u button.\n",
+    tm_printf((UB*)"LINE: put LEFT (GP26) and RIGHT (GP27) steering sensors over %s, then press the GP%u button.\n",
               surface, (UINT)ROBOT_CAL_BUTTON_PIN);
     wait_button_level(true);
     wait_button_level(false); /* measure after release: hand off the robot */
@@ -112,27 +114,39 @@ static bool calibrate_surface(uint16_t average[3], const char *surface)
     for (unsigned i = 0; i < 3; ++i) average[i] = (uint16_t)(sum[i] / 100);
     return true;
 }
+#endif
 
 ER line_sensors_prepare(void) { return E_OK; }
 
 void line_sensors_task(INT stacd, void *exinf)
 {
     (void)stacd; (void)exinf;
+#if ROBOT_SKIP_IR_CALIBRATION
+    bool calibrated = adc_setup();
+    white[0] = ROBOT_IR_WHITE_GP26;
+    white[1] = ROBOT_IR_WHITE_GP27;
+    white[2] = ROBOT_IR_WHITE_GP28;
+    black[0] = ROBOT_IR_BLACK_GP26;
+    black[1] = ROBOT_IR_BLACK_GP27;
+    black[2] = ROBOT_IR_BLACK_GP28;
+#else
     button_setup();
     bool calibrated = adc_setup() &&
         calibrate_surface(white, "WHITE") && calibrate_surface(black, "BLACK");
+#endif
     int16_t unused;
     if (calibrated && robot_line_classify(white, white, black, &unused) == ROBOT_LINE_FAULT)
         calibrated = false;
     if (!calibrated) {
         RobotLine line = {.state = ROBOT_LINE_FAULT, .timestamp_ms = robot_now_ms()};
         (void)robot_publish_line(&line);
-        tm_printf((UB*)"LINE: calibration/ADC failed (need >=%u counts contrast per sensor). Reset required.\n",
+        tm_printf((UB*)"LINE: calibration/ADC failed (need >=%u counts contrast on GP26/GP27). Reset required.\n",
                   (UINT)ROBOT_MIN_IR_CONTRAST);
         tk_ext_tsk();
         return;
     }
-    tm_printf((UB*)"LINE: calibrated. WHITE=%u/%u/%u BLACK=%u/%u/%u. Place centre sensor on starting line.\n",
+    tm_printf((UB*)"LINE: %s. WHITE=%u/%u/%u BLACK=%u/%u/%u. Place black line BETWEEN GP26/GP27; both sensors on white.\n",
+              ROBOT_SKIP_IR_CALIBRATION ? "preset calibration loaded" : "calibrated",
               white[0], white[1], white[2], black[0], black[1], black[2]);
     for (;;) {
         UW start = robot_now_ms();

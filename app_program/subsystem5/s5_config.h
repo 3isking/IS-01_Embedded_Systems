@@ -86,8 +86,8 @@
 #define S5_SERVO_US_CENTER	1500	/* not straight ahead at 0? tune this  */
 #define S5_SERVO_US_PER_DEG	11	/* +30 deg not 30 deg? tune this       */
 #define S5_SERVO_REVERSED	0	/* sweeps RIGHT first? set to 1        */
-#define S5_SERVO_DEG_MIN	(-60)	/* scan limits, left = negative        */
-#define S5_SERVO_DEG_MAX	60
+#define S5_SERVO_DEG_MIN	(-15)	/* scan limits, left = negative        */
+#define S5_SERVO_DEG_MAX	15
 #define S5_SERVO_SETTLE_MS	150	/* wait per 10 deg move (measure: S5-M11) */
 #define S5_SERVO_FIRST_MS	500	/* longest wait (big moves)            */
 #define S5_SERVO_US_MIN		700	/* hard pulse limits: protect the servo */

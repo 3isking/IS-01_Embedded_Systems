@@ -40,12 +40,17 @@ void motor_task(INT stacd, void *exinf)
             last_mode = decision.mode;
         }
         if (decision.left_duty || decision.right_duty) {
-            /* A second stop check closes most of the snapshot -> PWM window.
-             * Physical reaction bounds still require on-target measurement. */
-            RobotSnapshot latest;
-            if (robot_snapshot(&latest) != E_OK || latest.stop_latched ||
-                !motor_run_for(decision.left_duty, decision.right_duty,
-                               ROBOT_CONTROL_MAX_GAP_MS)) {
+            /* A second stop check closes most of the snapshot -> PWM window
+             * without re-locking Mstate or blaming motor control for sensor stops. */
+            UB stop = robot_stop_latched();
+            if (stop) {
+                motor_stop();
+                decision = (RobotDecision){0, 0, ROBOT_FAULT_STOP, stop};
+            } else if (robot_range_blocked()) {
+                motor_stop();
+                decision = (RobotDecision){0, 0, ROBOT_OBSTACLE_HOLD, 0};
+            } else if (!motor_run_for(decision.left_duty, decision.right_duty,
+                                      ROBOT_CONTROL_MAX_GAP_MS)) {
                 motor_stop();
                 robot_request_stop(ROBOT_FAULT_MOTOR);
                 decision = (RobotDecision){0, 0, ROBOT_FAULT_STOP, ROBOT_FAULT_MOTOR};
