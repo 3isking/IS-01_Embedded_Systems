@@ -3,6 +3,8 @@
 
 _Static_assert(ROBOT_BASE_DUTY > ROBOT_STEER_DUTY,
                "Line-following turns must keep both wheels moving forward");
+_Static_assert(ROBOT_STEER_DIRECTION == 1 || ROBOT_STEER_DIRECTION == -1,
+               "ROBOT_STEER_DIRECTION must be +1 or -1");
 
 static RobotDecision stopped(uint8_t mode, uint8_t causes)
 {
@@ -80,7 +82,7 @@ RobotDecision robot_control_step(RobotControl *c, const RobotSnapshot *s,
     } else {
         c->last_error = s->line.error;
     }
-    int correction = steer_error * ROBOT_STEER_DUTY / 1000;
+    int correction = steer_error * ROBOT_STEER_DIRECTION * ROBOT_STEER_DUTY / 1000;
     if (correction > ROBOT_STEER_DUTY) correction = ROBOT_STEER_DUTY;
     if (correction < -ROBOT_STEER_DUTY) correction = -ROBOT_STEER_DUTY;
     return (RobotDecision){ROBOT_BASE_DUTY + correction,

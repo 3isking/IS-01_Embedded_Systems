@@ -51,10 +51,10 @@ int main(void)
     s = healthy(3000);
     d = step(&c, &s, 3000);
     assert(d.mode == ROBOT_FOLLOWING && d.left_duty == ROBOT_BASE_DUTY);
-    s.line.error = 1000;
+    s.line.error = 1000 * ROBOT_STEER_DIRECTION;
     d = step(&c, &s, 3010);
     assert(d.left_duty > d.right_duty);
-    s.line.error = -5000; /* clamped */
+    s.line.error = -5000 * ROBOT_STEER_DIRECTION; /* clamped */
     d = step(&c, &s, 3020);
     assert(d.right_duty == ROBOT_BASE_DUTY + ROBOT_STEER_DUTY);
 
@@ -103,10 +103,13 @@ int main(void)
     s.line.state = ROBOT_LINE_FOUND;
     s.line.error = -1000; /* left sensor enters curve first */
     d = step(&c, &s, 3500);
-    assert(d.mode == ROBOT_FOLLOWING && d.left_duty < d.right_duty);
+    assert(d.mode == ROBOT_FOLLOWING &&
+           (ROBOT_STEER_DIRECTION > 0 ? d.left_duty < d.right_duty : d.left_duty > d.right_duty));
     s.line.state = ROBOT_LINE_AMBIGUOUS; /* thick curve covers both sensors mid-turn */
     d = step(&c, &s, 3510);
-    assert(d.mode == ROBOT_FOLLOWING && d.left_duty > 0 && d.left_duty < d.right_duty && !c.latched);
+    assert(d.mode == ROBOT_FOLLOWING && d.left_duty > 0 && d.right_duty > 0 &&
+           (ROBOT_STEER_DIRECTION > 0 ? d.left_duty < d.right_duty : d.left_duty > d.right_duty) &&
+           !c.latched);
     c = started();
     s = healthy(3000);
     s.range.distance_cm = 0;
@@ -154,9 +157,11 @@ int main(void)
             if (pattern == 0)
                 assert(d.left_duty == ROBOT_BASE_DUTY && d.right_duty == ROBOT_BASE_DUTY);
             else if (pattern == 1)
-                assert(d.left_duty > 0 && d.left_duty < d.right_duty);
+                assert(d.left_duty > 0 && d.right_duty > 0 &&
+                       (ROBOT_STEER_DIRECTION > 0 ? d.left_duty < d.right_duty : d.left_duty > d.right_duty));
             else if (pattern == 2)
-                assert(d.right_duty > 0 && d.left_duty > d.right_duty);
+                assert(d.left_duty > 0 && d.right_duty > 0 &&
+                       (ROBOT_STEER_DIRECTION > 0 ? d.left_duty > d.right_duty : d.left_duty < d.right_duty));
             else assert(d.left_duty == 0 && d.right_duty == 0);
         }
     }
@@ -187,7 +192,10 @@ int main(void)
     s.line.state = ROBOT_LINE_FOUND;
     s.line.error = error;
     d = step(&c, &s, 3000);
-    assert(d.left_duty > 0 && d.left_duty < ROBOT_BASE_DUTY && d.right_duty > ROBOT_BASE_DUTY);
+    assert(d.left_duty > 0 && d.right_duty > 0 &&
+           (ROBOT_STEER_DIRECTION > 0
+                ? (d.left_duty < ROBOT_BASE_DUTY && d.right_duty > ROBOT_BASE_DUTY)
+                : (d.left_duty > ROBOT_BASE_DUTY && d.right_duty < ROBOT_BASE_DUTY)));
     uint16_t both_black_edge[3] = {2000, 2000, 0}; /* 60% on both -> stop */
     assert(robot_line_classify(both_black_edge, white, black, &error) == ROBOT_LINE_AMBIGUOUS);
     uint16_t inverted_white[3] = {3000, 3000, 0}, inverted_black[3] = {500, 500, 0};

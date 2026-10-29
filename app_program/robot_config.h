@@ -15,6 +15,7 @@
 #define ROBOT_CONTROL_MAX_GAP_MS 30u
 #define ROBOT_BASE_DUTY 36 /* percent, NOT measured cm/s; keep inner wheel >=20% */
 #define ROBOT_STEER_DUTY 16 /* 36 +/- 16 -> 20%/52%: brisk forward turn, no stall */
+#define ROBOT_STEER_DIRECTION (-1) /* -1 reverses turn side to match M1/M2 & IR wiring */
 /* TEMPORARY bench override: accept any nonzero calibration contrast.
  * Noisy/weak sensors can steer incorrectly. Restore 200 after debugging.
  * Keep at least 1 to prevent division by zero in robot_line_classify(). */
