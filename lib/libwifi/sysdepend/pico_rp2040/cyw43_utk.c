@@ -15,7 +15,11 @@
 #include "lwip/init.h"
 #include "lwip/timeouts.h"
 #include "lwip/netif.h"
+#if __has_include("wifi_secrets.h")
 #include "wifi_secrets.h"
+#else
+#include "wifi_secrets.example.h"
+#endif
 #if TM_MQTT
 #include "mqtt_utk.h"
 #endif
@@ -168,16 +172,17 @@ static void run_diagnostic_scan(void)
  * SSID. Where two of them are in range (a mesh or a repeater), that choice can
  * change between the association and the handshake and the join fails. Pass a
  * six-byte BSSID here instead of NULL to pin it to one radio. */
-static int32_t wifi_try_join(void)
+static int32_t wifi_try_join(uint32_t auth_mode)
 {
     int32_t err;
 
-    tm_printf((UB*)"wifi: joining \"%s\" ...\n", WIFI_SSID);
+    tm_printf((UB*)"wifi: joining \"%s\" (auth=0x%x) ...\n",
+              WIFI_SSID, (unsigned int)auth_mode);
 
     err = cyw43_wifi_join(&cyw43_state,
                           strlen(WIFI_SSID), (const uint8_t*)WIFI_SSID,
                           strlen(WIFI_PASSWORD), (const uint8_t*)WIFI_PASSWORD,
-                          WIFI_AUTH_MODE, NULL, CYW43_CHANNEL_NONE);
+                          auth_mode, NULL, CYW43_CHANNEL_NONE);
     if(err != 0) {
         tm_printf((UB*)"wifi: cyw43_wifi_join() request rejected, err=%d\n",
                   (int)err);
@@ -248,7 +253,7 @@ void cyw43_utk_task(int32_t stacd, void *exinf)
         /* Only the *request* outcome. The AP's verdict shows up later as
          * radio_status.link_status, polled below, which is also where a
          * failed association gets retried. */
-        result = wifi_try_join();
+        result = wifi_try_join(WIFI_AUTH_MODE);
 #else
         result = cyw43_wifi_scan(&cyw43_state, &options, &radio_status,
                                  scan_result);
@@ -276,6 +281,7 @@ void cyw43_utk_task(int32_t stacd, void *exinf)
 #if TM_NET_LWIP
     int32_t  prev_link_status = radio_status.link_status;
     uint64_t rejoin_at = 0;
+    uint32_t next_auth_mode = WIFI_AUTH_MODE;
 #endif
 
     for(;;) {
@@ -300,17 +306,25 @@ void cyw43_utk_task(int32_t stacd, void *exinf)
                           (int)radio_status.link_status);
             }
 
-            /* Negative == the association attempt is over and lost. Arm a
-             * retry; a positive-but-not-UP status (JOIN/NOIP) is still making
-             * progress, so leave it alone and let DHCP finish. */
-            rejoin_at = (radio_status.link_status < 0)?
+            /* <= 0 means DOWN or join failure; arm a retry. Positive-but-not-UP
+             * (JOIN/NOIP) is still making progress, so let DHCP finish. If
+             * WPA2 auth was rejected (e.g. WPA3-only phone hotspot), alternate
+             * WPA3 SAE on the next attempt. */
+            if(radio_status.link_status == CYW43_LINK_BADAUTH &&
+               strlen(WIFI_PASSWORD) > 0) {
+                next_auth_mode = (next_auth_mode == WIFI_AUTH_MODE)?
+                                 CYW43_AUTH_WPA3_SAE_AES_PSK: WIFI_AUTH_MODE;
+            } else if(radio_status.link_status == CYW43_LINK_UP) {
+                next_auth_mode = WIFI_AUTH_MODE;
+            }
+            rejoin_at = (radio_status.link_status <= 0)?
                         time_us_64() + WIFI_REJOIN_DELAY_US: 0;
         }
 
         if(rejoin_at != 0 && time_us_64() >= rejoin_at) {
             rejoin_at = 0;
-            if(radio_status.link_status < 0) {
-                (void)wifi_try_join();
+            if(radio_status.link_status <= 0) {
+                (void)wifi_try_join(next_auth_mode);
                 /* Force the next iteration to treat whatever comes back as a
                  * change, so the new outcome is always reported. Must be a
                  * value cyw43_tcpip_link_status() can never return (it yields

@@ -20,7 +20,11 @@
 #include "lwip/apps/mqtt.h"
 #include "lwip/ip_addr.h"
 #include "lwip/timeouts.h"
+#if __has_include("wifi_secrets.h")
 #include "wifi_secrets.h"
+#else
+#include "wifi_secrets.example.h"
+#endif
 #include "mqtt_utk.h"
 #include <tm/tmonitor.h>
 #include "../../../../app_program/subsystem1/telemetry_net.h"
@@ -132,6 +136,7 @@ static void connection_cb(mqtt_client_t *c, void *arg, mqtt_connection_status_t 
 		 * arming a new one. Each reconnect would otherwise add another
 		 * self-perpetuating heartbeat, and every one of them holds a
 		 * MEMP_SYS_TIMEOUT slot until the pool is exhausted. */
+		sys_untimeout(retry_timeout, NULL);
 		sys_untimeout(heartbeat_timeout, NULL);
 		sys_timeout(MQTT_UTK_HEARTBEAT_MS, heartbeat_timeout, NULL);
 
@@ -147,6 +152,7 @@ static void connection_cb(mqtt_client_t *c, void *arg, mqtt_connection_status_t 
 		telem_net_connected(0);
 		tm_printf((UB*)"mqtt: connection status %d, retrying in %ds\n",
 			  (int)status, MQTT_UTK_RETRY_MS / 1000);
+		sys_untimeout(retry_timeout, NULL);
 		sys_timeout(MQTT_UTK_RETRY_MS, retry_timeout, NULL);
 	}
 }

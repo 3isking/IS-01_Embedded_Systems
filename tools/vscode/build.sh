@@ -19,10 +19,10 @@ if [ -z "$PICO_SDK_PATH" ]; then
 	exit 1
 fi
 export PICO_SDK_PATH
-for sub in lib/tinyusb/src/tusb.h lib/cyw43-driver/src/cyw43.h; do
+for sub in lib/tinyusb/src/tusb.h lib/cyw43-driver/src/cyw43.h lib/lwip/src/core/init.c; do
 	if [ ! -f "$PICO_SDK_PATH/$sub" ]; then
 		echo "ERROR: $PICO_SDK_PATH is missing ${sub%%/src/*}. Run:"
-		echo "  cd \"$PICO_SDK_PATH\" && git submodule update --init lib/tinyusb lib/cyw43-driver"
+		echo "  cd \"$PICO_SDK_PATH\" && git submodule update --init lib/tinyusb lib/cyw43-driver lib/lwip"
 		exit 1
 	fi
 done

@@ -1,5 +1,5 @@
 # Copy the built .uf2 onto the Pico's RPI-RP2 drive (BOOTSEL mode).
-param([string]$Pattern = "mtk3pico_smp1_usb_cdc_wifi.uf2")
+param([string]$Pattern = "mtk3pico_smp1_usb_cdc_wifi_lwip_mqtt.uf2")
 
 $root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $uf2 = Get-ChildItem -Path (Join-Path $root "build_make") -Filter $Pattern -ErrorAction SilentlyContinue |

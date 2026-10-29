@@ -2,6 +2,25 @@
 #include "telemetry.h"
 #include "../robot_state.h"
 #include "../robot_config.h"
+#if TM_WIFI_CYW43
+#include "cyw43_utk.h"
+#endif
+
+#if TM_WIFI_CYW43
+static const char *wifi_state_str(int32_t link)
+{
+    switch (link) {
+    case 0:  return "DOWN";
+    case 1:  return "JOINING";
+    case 2:  return "NOIP";
+    case 3:  return "UP";
+    case -1: return "FAIL";
+    case -2: return "NONET";
+    case -3: return "BADAUTH";
+    default: return "?";
+    }
+}
+#endif
 
 /* Debug output belongs in a low-priority task, never the motor control loop.
  * robot_snapshot releases its mutex before we format or print anything. */
@@ -41,12 +60,28 @@ static void nav_status_task(INT stacd, void *exinf)
                       (UINT)!!(s.stop_latched & ROBOT_FAULT_LINE),
                       (UINT)!!(s.stop_latched & ROBOT_FAULT_RANGE),
                       (UINT)!!(s.stop_latched & ROBOT_FAULT_SYSTEM), (UINT)s.faults);
+#if TM_WIFI_CYW43
+            T_CYW43_UTK_STATUS w;
+            cyw43_utk_get_status(&w);
+            uint32_t ip = w.ip_addr;
+            tm_printf((UB*)"NAV: wifi=%s ip=%u.%u.%u.%u mqtt=%s | IR GP26=%u GP27=%u barcode GP28=%u line=%s steer=%d age=%u ms | range=%u cm %s err=%u age=%u ms | motor age=%u ms gap_max=%u ms\n",
+                      w.ready ? wifi_state_str(w.link_status) : "INIT",
+                      (UINT)(ip & 0xffu), (UINT)((ip >> 8) & 0xffu),
+                      (UINT)((ip >> 16) & 0xffu), (UINT)((ip >> 24) & 0xffu),
+                      (s.faults & ROBOT_FAULT_NETWORK) ? "WAIT" : "OK",
+                      (UINT)s.line.raw[0], (UINT)s.line.raw[1], (UINT)s.line.raw[2],
+                      line, (INT)s.line.error, (UINT)(now - s.line.timestamp_ms),
+                      (UINT)s.range.distance_cm, range, (UINT)s.range.error,
+                      (UINT)(now - s.range.timestamp_ms), (UINT)(now - s.motor.timestamp_ms),
+                      (UINT)s.motor_gap_max_ms);
+#else
             tm_printf((UB*)"NAV: IR GP26=%u GP27=%u barcode GP28=%u line=%s steer=%d age=%u ms | range=%u cm %s err=%u age=%u ms | motor age=%u ms gap_max=%u ms\n",
                       (UINT)s.line.raw[0], (UINT)s.line.raw[1], (UINT)s.line.raw[2],
                       line, (INT)s.line.error, (UINT)(now - s.line.timestamp_ms),
                       (UINT)s.range.distance_cm, range, (UINT)s.range.error,
                       (UINT)(now - s.range.timestamp_ms), (UINT)(now - s.motor.timestamp_ms),
                       (UINT)s.motor_gap_max_ms);
+#endif
         } else {
             tm_printf((UB*)"NAV: snapshot unavailable (%d); retrying next second\n", (INT)er);
         }

@@ -79,7 +79,7 @@
 			"type": "process",
 			"command": "powershell.exe",
 			"args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\tools\\vscode\\flash.ps1",
-				 "-Pattern", "mtk3pico_smp1_usb_cdc_wifi.uf2"],
+				 "-Pattern", "mtk3pico_smp1_usb_cdc_wifi_lwip_mqtt.uf2"],
 			"problemMatcher": []
 		},
 		{
@@ -87,7 +87,7 @@
 			"type": "process",
 			"command": "powershell.exe",
 			"args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\tools\\vscode\\flash.ps1",
-				 "-Pattern", "mtk3pico_smp1_usb_cdc_wifi_test.uf2"],
+				 "-Pattern", "mtk3pico_smp1_usb_cdc_wifi_lwip_mqtt_test.uf2"],
 			"problemMatcher": []
 		},
 		{
