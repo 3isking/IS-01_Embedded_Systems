@@ -53,10 +53,13 @@ int main(void)
     assert(d.mode == ROBOT_FOLLOWING && d.left_duty == ROBOT_BASE_DUTY);
     s.line.error = 1000 * ROBOT_STEER_DIRECTION;
     d = step(&c, &s, 3010);
-    assert(d.left_duty > d.right_duty);
-    s.line.error = -5000 * ROBOT_STEER_DIRECTION; /* clamped */
-    d = step(&c, &s, 3020);
-    assert(d.right_duty == ROBOT_BASE_DUTY + ROBOT_STEER_DUTY);
+    assert(d.left_duty > d.right_duty && d.right_duty == ROBOT_SHARP_INNER_DUTY);
+    int8_t first_outer = d.left_duty;
+    d = step(&c, &s, 3020); /* sustained bend boosts outer wheel further */
+    assert(d.left_duty > first_outer && d.right_duty == ROBOT_SHARP_INNER_DUTY);
+    s.line.error = -5000 * ROBOT_STEER_DIRECTION; /* clamped steep turn other way */
+    d = step(&c, &s, 3030);
+    assert(d.right_duty >= ROBOT_SHARP_OUTER_DUTY && d.left_duty == ROBOT_SHARP_INNER_DUTY);
 
     /* Obstacle holds at zero duty (including during a multi-second servo scan)
      * and resumes automatically once a fresh CLEAR reading arrives. */
@@ -107,7 +110,7 @@ int main(void)
            (ROBOT_STEER_DIRECTION > 0 ? d.left_duty < d.right_duty : d.left_duty > d.right_duty));
     s.line.state = ROBOT_LINE_AMBIGUOUS; /* thick curve covers both sensors mid-turn */
     d = step(&c, &s, 3510);
-    assert(d.mode == ROBOT_FOLLOWING && d.left_duty > 0 && d.right_duty > 0 &&
+    assert(d.mode == ROBOT_FOLLOWING && d.left_duty >= 0 && d.right_duty >= 0 &&
            (ROBOT_STEER_DIRECTION > 0 ? d.left_duty < d.right_duty : d.left_duty > d.right_duty) &&
            !c.latched);
     c = started();
@@ -157,10 +160,10 @@ int main(void)
             if (pattern == 0)
                 assert(d.left_duty == ROBOT_BASE_DUTY && d.right_duty == ROBOT_BASE_DUTY);
             else if (pattern == 1)
-                assert(d.left_duty > 0 && d.right_duty > 0 &&
+                assert(d.left_duty >= 0 && d.right_duty >= 0 &&
                        (ROBOT_STEER_DIRECTION > 0 ? d.left_duty < d.right_duty : d.left_duty > d.right_duty));
             else if (pattern == 2)
-                assert(d.left_duty > 0 && d.right_duty > 0 &&
+                assert(d.left_duty >= 0 && d.right_duty >= 0 &&
                        (ROBOT_STEER_DIRECTION > 0 ? d.left_duty > d.right_duty : d.left_duty < d.right_duty));
             else assert(d.left_duty == 0 && d.right_duty == 0);
         }

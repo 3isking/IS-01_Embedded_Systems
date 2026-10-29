@@ -56,6 +56,7 @@ typedef struct {
 typedef struct {
     uint32_t ready_since, lost_since;
     int16_t last_error;
+    uint8_t turn_ticks;
     bool ready_pending, lost_pending, started, obstacle;
     uint8_t latched;
 } RobotControl;

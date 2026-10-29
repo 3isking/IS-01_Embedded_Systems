@@ -1,8 +1,11 @@
 #include "robot_model.h"
 #include "robot_config.h"
 
-_Static_assert(ROBOT_BASE_DUTY > ROBOT_STEER_DUTY,
-               "Line-following turns must keep both wheels moving forward");
+_Static_assert(ROBOT_BASE_DUTY > 0 && ROBOT_SHARP_OUTER_DUTY > ROBOT_BASE_DUTY &&
+               ROBOT_SHARP_OUTER_DUTY + ROBOT_SHARP_BOOST_MAX <= 100 &&
+               ROBOT_SHARP_INNER_DUTY >= 0 &&
+               ROBOT_SHARP_INNER_DUTY < ROBOT_SHARP_OUTER_DUTY,
+               "Invalid forward/steep-turn duty bounds");
 _Static_assert(ROBOT_STEER_DIRECTION == 1 || ROBOT_STEER_DIRECTION == -1,
                "ROBOT_STEER_DIRECTION must be +1 or -1");
 
@@ -69,6 +72,7 @@ RobotDecision robot_control_step(RobotControl *c, const RobotSnapshot *s,
         return stopped(ROBOT_OBSTACLE_HOLD, 0);
     }
     c->obstacle = false;
+    int16_t prev_error = c->last_error;
     int steer_error = s->line.error;
     if (line_both_black) {
         /* If both sensors touch a wide curve after one side entered first,
@@ -82,11 +86,30 @@ RobotDecision robot_control_step(RobotControl *c, const RobotSnapshot *s,
     } else {
         c->last_error = s->line.error;
     }
-    int correction = steer_error * ROBOT_STEER_DIRECTION * ROBOT_STEER_DUTY / 1000;
-    if (correction > ROBOT_STEER_DUTY) correction = ROBOT_STEER_DUTY;
-    if (correction < -ROBOT_STEER_DUTY) correction = -ROBOT_STEER_DUTY;
-    return (RobotDecision){ROBOT_BASE_DUTY + correction,
-                           ROBOT_BASE_DUTY - correction, ROBOT_FOLLOWING, 0};
+    if (prev_error != 0 && ((steer_error < 0) != (prev_error < 0)))
+        c->turn_ticks = 0;
+    int signed_steer = steer_error * ROBOT_STEER_DIRECTION;
+    int mag = signed_steer < 0 ? -signed_steer : signed_steer;
+    if (mag == 0) {
+        c->turn_ticks = 0;
+        return (RobotDecision){ROBOT_BASE_DUTY, ROBOT_BASE_DUTY, ROBOT_FOLLOWING, 0};
+    }
+    int outer, inner;
+    if (mag >= 600) {
+        /* Steep bend: drop inner wheel to 0% so the car pivots tightly without
+         * overshooting across the tape, and ramp outer wheel torque if sustained. */
+        if (c->turn_ticks < ROBOT_SHARP_BOOST_MAX) ++c->turn_ticks;
+        outer = ROBOT_SHARP_OUTER_DUTY + c->turn_ticks;
+        inner = ROBOT_SHARP_INNER_DUTY;
+    } else {
+        c->turn_ticks = 0;
+        int correction = mag * ROBOT_STEER_DUTY / 1000;
+        outer = ROBOT_BASE_DUTY + correction;
+        inner = ROBOT_BASE_DUTY - correction;
+        if (inner < 0) inner = 0;
+    }
+    return (RobotDecision){signed_steer > 0 ? outer : inner,
+                           signed_steer > 0 ? inner : outer, ROBOT_FOLLOWING, 0};
 }
 
 uint8_t robot_line_classify(const uint16_t raw[3], const uint16_t white[3],
