@@ -13,10 +13,11 @@
 #define ROBOT_RANGE_MAX_AGE_MS 350u /* >= S5_FAULT_MS (300 ms) + loop margin */
 #define ROBOT_LINE_LOSS_MS 300u
 #define ROBOT_CONTROL_MAX_GAP_MS 30u
-#define ROBOT_BASE_DUTY 34 /* percent, NOT measured cm/s; straight cruise duty */
-#define ROBOT_STEER_DUTY 30 /* gentle edge proportional trim (<60% black) */
-#define ROBOT_SHARP_OUTER_DUTY 62 /* outer wheel on steep bend (>=60% black) */
-#define ROBOT_SHARP_BOOST_MAX 10 /* extra outer % ramped over sustained bend */
+/* Slower drive profile: cruise and turn duties reduced by about 25%. */
+#define ROBOT_BASE_DUTY 26 /* percent, NOT measured cm/s; straight cruise duty */
+#define ROBOT_STEER_DUTY 23 /* gentle edge proportional trim (<60% black) */
+#define ROBOT_SHARP_OUTER_DUTY 47 /* outer wheel on steep bend (>=60% black) */
+#define ROBOT_SHARP_BOOST_MAX 8 /* extra outer % ramped over sustained bend */
 #define ROBOT_SHARP_INNER_DUTY 0 /* inner wheel 0% on steep bend for tight pivot */
 #define ROBOT_STEER_DIRECTION (-1) /* -1 reverses turn side to match M1/M2 & IR wiring */
 /* TEMPORARY bench override: accept any nonzero calibration contrast.
