@@ -65,3 +65,8 @@ else
 	jobs=8
 fi
 make -j"$jobs" "$@"
+# Keep the canonical mtk3pico_smp1_usb_cdc_wifi.uf2 alias updated for default
+# non-test lwIP/MQTT builds so drag-and-drop flashing never grabs a stale file.
+if [ -f mtk3pico_smp1_usb_cdc_wifi_lwip_mqtt.uf2 ] && [[ " $* " != *" TEST=1 "* ]]; then
+	cp -f mtk3pico_smp1_usb_cdc_wifi_lwip_mqtt.uf2 mtk3pico_smp1_usb_cdc_wifi.uf2
+fi
