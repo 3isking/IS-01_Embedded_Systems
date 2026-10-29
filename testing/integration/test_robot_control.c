@@ -90,15 +90,23 @@ int main(void)
     d = step(&c, &s, 3200 + ROBOT_LINE_LOSS_MS);
     assert(c.latched & ROBOT_FAULT_LINE);
 
-    /* Stale data, ambiguous junction, invalid range, external stop, motor fault. */
+    /* Stale data, head-on/curved both-black handling, invalid range, external stop, motor fault. */
     c = started();
     s = healthy(3000);
     d = robot_control_step(&c, &s, 3000 + ROBOT_LINE_MAX_AGE_MS + 1, true);
     assert(d.left_duty == 0 && (c.latched & ROBOT_FAULT_LINE));
     c = started();
     s = healthy(3000);
-    s.line.state = ROBOT_LINE_AMBIGUOUS;
-    assert(step(&c, &s, 3000).left_duty == 0 && (c.latched & ROBOT_FAULT_LINE));
+    s.line.state = ROBOT_LINE_AMBIGUOUS; /* head-on both-black pauses without latching */
+    d = step(&c, &s, 3000);
+    assert(d.left_duty == 0 && d.right_duty == 0 && d.mode == ROBOT_LINE_WAIT && !c.latched);
+    s.line.state = ROBOT_LINE_FOUND;
+    s.line.error = -1000; /* left sensor enters curve first */
+    d = step(&c, &s, 3500);
+    assert(d.mode == ROBOT_FOLLOWING && d.left_duty < d.right_duty);
+    s.line.state = ROBOT_LINE_AMBIGUOUS; /* thick curve covers both sensors mid-turn */
+    d = step(&c, &s, 3510);
+    assert(d.mode == ROBOT_FOLLOWING && d.left_duty > 0 && d.left_duty < d.right_duty && !c.latched);
     c = started();
     s = healthy(3000);
     s.range.distance_cm = 0;

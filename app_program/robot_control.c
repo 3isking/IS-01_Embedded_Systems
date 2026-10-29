@@ -46,7 +46,7 @@ RobotDecision robot_control_step(RobotControl *c, const RobotSnapshot *s,
      * hold at zero duty until a fresh CLEAR reading arrives. */
     if (!range_valid && !range_blocked) c->latched |= ROBOT_FAULT_RANGE;
     if (!line_fresh || s->line.state == ROBOT_LINE_INIT ||
-        s->line.state == ROBOT_LINE_FAULT || s->line.state == ROBOT_LINE_AMBIGUOUS)
+        s->line.state == ROBOT_LINE_FAULT)
         c->latched |= ROBOT_FAULT_LINE;
 #if ROBOT_MAX_HUMP_MM > 0
     if ((s->terrain.flags & TERRAIN_VALID) &&
@@ -55,7 +55,8 @@ RobotDecision robot_control_step(RobotControl *c, const RobotSnapshot *s,
         s->terrain.height_mm >= ROBOT_MAX_HUMP_MM)
         c->latched |= ROBOT_FAULT_TERRAIN;
 #endif
-    if (!line_valid) {
+    bool line_both_black = line_fresh && s->line.state == ROBOT_LINE_AMBIGUOUS;
+    if (!line_valid && !line_both_black) {
         if (!c->lost_pending) { c->lost_pending = true; c->lost_since = now; }
         if (now - c->lost_since >= ROBOT_LINE_LOSS_MS) c->latched |= ROBOT_FAULT_LINE;
     } else c->lost_pending = false;
@@ -66,9 +67,20 @@ RobotDecision robot_control_step(RobotControl *c, const RobotSnapshot *s,
         return stopped(ROBOT_OBSTACLE_HOLD, 0);
     }
     c->obstacle = false;
-    /* During a short line gap apply zero output, not blind forward motion. */
-    if (!line_valid) return stopped(ROBOT_LINE_WAIT, 0);
-    int correction = s->line.error * ROBOT_STEER_DUTY / 1000;
+    int steer_error = s->line.error;
+    if (line_both_black) {
+        /* If both sensors touch a wide curve after one side entered first,
+         * keep turning in that direction; if hit head-on (or lifted in air),
+         * pause without latching a permanent fault. */
+        if (c->last_error == 0) return stopped(ROBOT_LINE_WAIT, 0);
+        steer_error = c->last_error < 0 ? -1000 : 1000;
+    } else if (!line_valid) {
+        /* During a short line gap apply zero output, not blind forward motion. */
+        return stopped(ROBOT_LINE_WAIT, 0);
+    } else {
+        c->last_error = s->line.error;
+    }
+    int correction = steer_error * ROBOT_STEER_DUTY / 1000;
     if (correction > ROBOT_STEER_DUTY) correction = ROBOT_STEER_DUTY;
     if (correction < -ROBOT_STEER_DUTY) correction = -ROBOT_STEER_DUTY;
     return (RobotDecision){ROBOT_BASE_DUTY + correction,

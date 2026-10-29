@@ -13,8 +13,8 @@
 #define ROBOT_RANGE_MAX_AGE_MS 350u /* >= S5_FAULT_MS (300 ms) + loop margin */
 #define ROBOT_LINE_LOSS_MS 300u
 #define ROBOT_CONTROL_MAX_GAP_MS 30u
-#define ROBOT_BASE_DUTY 30 /* percent, NOT measured cm/s; keep inner wheel >stiction */
-#define ROBOT_STEER_DUTY 12 /* 30 +/- 12 -> 18%/42%: smooth forward arc, no pivot */
+#define ROBOT_BASE_DUTY 36 /* percent, NOT measured cm/s; keep inner wheel >=20% */
+#define ROBOT_STEER_DUTY 16 /* 36 +/- 16 -> 20%/52%: brisk forward turn, no stall */
 /* TEMPORARY bench override: accept any nonzero calibration contrast.
  * Noisy/weak sensors can steer incorrectly. Restore 200 after debugging.
  * Keep at least 1 to prevent division by zero in robot_line_classify(). */
