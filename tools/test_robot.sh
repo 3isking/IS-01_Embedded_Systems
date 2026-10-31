@@ -9,6 +9,17 @@ trap 'rm -rf "$work"' EXIT
     "$root/testing/integration/test_robot_control.c" \
     "$root/app_program/robot_control.c" -o "$work/test_robot"
 "$work/test_robot"
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
+    "$root/testing/integration/test_barcode_sensor.c" -o "$work/test_barcode_sensor"
+"$work/test_barcode_sensor"
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
+    "$root/testing/integration/test_code39.c" -o "$work/test_code39"
+"$work/test_code39"
+# Keep the old 5 ms acquisition timing covered as well as the configured rate.
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
+    -DCODE39_TEST_SAMPLE_US=5000 \
+    "$root/testing/integration/test_code39.c" -o "$work/test_code39_5ms"
+"$work/test_code39_5ms"
 for ultrasonic_stop in 0 1; do
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
         -DROBOT_ULTRASONIC_STOP_ENABLE="$ultrasonic_stop" \

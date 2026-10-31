@@ -16,16 +16,26 @@
 #define ROBOT_SENSOR_RECOVERY_MS 1000u /* continuous healthy line + clear range */
 #define ROBOT_SENSOR_RECOVERY_SAMPLES 3u /* distinct range updates, not loop ticks */
 #define ROBOT_MOTOR_PERIOD_MS 10u
-#define ROBOT_LINE_PERIOD_MS 10u /* bring-up rate, NOT the unproven 1 ms barcode target */
+#define ROBOT_LINE_PERIOD_MS 2u /* nominal 500 Hz IR/barcode; motor loop stays 10 ms */
+#ifndef ROBOT_BARCODE_DEBUG
+#define ROBOT_BARCODE_DEBUG 1 /* buffered sensor, edge and decoder diagnostics */
+#endif
+#define ROBOT_BARCODE_STATUS_MS 500u /* live raw/min/max even with no edges */
+/* GP28 ONLY: normalised 0=white, 1000=black. A smaller hysteresis band
+ * detects weaker black bars and returns to white sooner in narrow gaps.
+ * GP26/GP27 steering thresholds and all Code 39 checks stay unchanged. */
+#define ROBOT_BARCODE_BLACK_LEVEL 550 /* was 600: enter black more readily */
+#define ROBOT_BARCODE_WHITE_LEVEL 500 /* was 400: leave black more readily */
 #define ROBOT_LINE_MAX_AGE_MS 60u
 #define ROBOT_RANGE_MAX_AGE_MS 350u /* >= S5_FAULT_MS (300 ms) + loop margin */
 #define ROBOT_LINE_LOSS_MS 300u
 #define ROBOT_CONTROL_MAX_GAP_MS 30u
-/* Slower drive profile, retaining the latest local drive-test tuning. */
-#define ROBOT_BASE_DUTY 18 /* percent, NOT measured cm/s; straight cruise duty */
-#define ROBOT_STEER_DUTY 20 /* gentle edge proportional trim (<60% black) */
-#define ROBOT_SHARP_OUTER_DUTY 40 /* outer wheel on steep bend (>=60% black) */
-#define ROBOT_SHARP_BOOST_MAX 5 /* extra outer % ramped over sustained bend */
+/* Slow barcode-debug profile. PWM percent is NOT a measured speed.
+ * Check that both motors still start reliably under load at this lower duty. */
+#define ROBOT_BASE_DUTY 12 /* percent; reduced again from 14 */
+#define ROBOT_STEER_DUTY 12 /* proportional trim; reduced from 16 (<60% black) */
+#define ROBOT_SHARP_OUTER_DUTY 24 /* outer wheel on steep bend; reduced from 30 */
+#define ROBOT_SHARP_BOOST_MAX 2 /* sustained bend peaks at 26%, previously 33% */
 #define ROBOT_SHARP_INNER_DUTY 0 /* inner wheel 0% on steep bend for tight pivot */
 #define ROBOT_STEER_DIRECTION (-1) /* -1 reverses turn side to match M1/M2 & IR wiring */
 /* TEMPORARY bench override: accept any nonzero calibration contrast.
@@ -57,9 +67,10 @@
 #define ROBOT_SKIP_IR_CALIBRATION 1
 #define ROBOT_IR_WHITE_GP26 210u
 #define ROBOT_IR_WHITE_GP27 210u
-#define ROBOT_IR_WHITE_GP28 205u
+/* Same surface presets as the GP26 line-following sensor. */
+#define ROBOT_IR_WHITE_GP28 ROBOT_IR_WHITE_GP26
 #define ROBOT_IR_BLACK_GP26 3300u
 #define ROBOT_IR_BLACK_GP27 4055u
-#define ROBOT_IR_BLACK_GP28 3250u
+#define ROBOT_IR_BLACK_GP28 ROBOT_IR_BLACK_GP26
 
 #endif

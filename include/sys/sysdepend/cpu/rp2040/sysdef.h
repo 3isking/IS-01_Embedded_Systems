@@ -281,6 +281,13 @@
 #define GPIO_OE_CLR		(SIO_BASE+0x028)
 #define GPIO_OE_XOR		(SIO_BASE+0x02C)
 
+/* TIMER's 1 us clock comes from this watchdog tick generator, NOT SysTick.
+ * Programming TICK does not enable the watchdog reset countdown (CTRL). */
+#define RP2040_WATCHDOG_TICK_REG       0x4005802Cu
+#define RP2040_WATCHDOG_TICK_CYCLES    0x000001FFu
+#define RP2040_WATCHDOG_TICK_ENABLE    0x00000200u
+#define RP2040_WATCHDOG_TICK_RUNNING   0x00000400u
+
 /* Timer */
 #define TIMER_BASE		0x40054000
 

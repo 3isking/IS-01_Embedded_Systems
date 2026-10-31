@@ -32,10 +32,29 @@ static void nav_status_task(INT stacd, void *exinf)
     };
     static const char *const lines[] = {"INIT", "FOUND", "LOST", "BOTH_BLACK", "FAULT"};
     static const char *const ranges[] = {"INIT", "CLEAR", "BLOCKED", "FAULT"};
+    tm_printf((UB*)"FIRMWARE: ROOT barcode-debug-v6 sensitive-scan built %s %s debug=%u sample=%u ms\n",
+              __DATE__, __TIME__, (UINT)ROBOT_BARCODE_DEBUG, (UINT)ROBOT_LINE_PERIOD_MS);
+    tm_printf((UB*)"DRIVE: slow profile cruise=%u steer_trim=%u sharp=%u boost=%u (PWM percent)\n",
+              (UINT)ROBOT_BASE_DUTY, (UINT)ROBOT_STEER_DUTY,
+              (UINT)ROBOT_SHARP_OUTER_DUTY, (UINT)ROBOT_SHARP_BOOST_MAX);
+    UW tick = in_w(RP2040_WATCHDOG_TICK_REG);
+    tm_printf((UB*)"TIMER: tick_cycles=%u expected=%u running=%u (1 us/tick)\n",
+              (UINT)(tick & RP2040_WATCHDOG_TICK_CYCLES), (UINT)XOSC_MHz,
+              (UINT)!!(tick & RP2040_WATCHDOG_TICK_RUNNING));
 #if !ROBOT_ULTRASONIC_STOP_ENABLE
     tm_printf((UB*)"WARNING: ultrasonic stopping DISABLED for testing; no obstacle protection\n");
 #endif
+    UW last_nav = robot_now_ms() - 1000u;
     for (;;) {
+#if ROBOT_BARCODE_DEBUG
+        telem_barcode_debug_drain();
+#endif
+        /* Drain barcode records at 100 ms; keep existing NAV output at 1 Hz. */
+        if (robot_now_ms() - last_nav < 1000u) {
+            tk_dly_tsk(100);
+            continue;
+        }
+        last_nav = robot_now_ms();
         RobotSnapshot s;
         ER er = robot_snapshot(&s);
         if (er == E_OK) {
@@ -94,7 +113,11 @@ static void nav_status_task(INT stacd, void *exinf)
         } else {
             tm_printf((UB*)"NAV: snapshot unavailable (%d); retrying next second\n", (INT)er);
         }
+#if ROBOT_BARCODE_DEBUG
+        tk_dly_tsk(100);
+#else
         tk_dly_tsk(1000);
+#endif
     }
 }
 

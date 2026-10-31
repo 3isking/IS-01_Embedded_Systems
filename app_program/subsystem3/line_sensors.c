@@ -1,11 +1,13 @@
-/* One owner for all three IR ADC channels, and the calibration button (GP20). This bring-up implementation samples
- * at 10 ms, not the report's unverified 1 ms barcode rate. No decoding is faked.
- * Register-level access avoids mixing Pico SDK headers with kernel headers.
- * No IRQ is used; calibration and classification run in task context.
- * GP28 is sampled for barcode telemetry only; GP26/GP27 own steering. */
+/* One owner for the IR ADC and GP20 calibration. GP26/27 steer; GP28 decodes
+ * forward basic Code 39 at the configured sample period. No navigation actions
+ * are inferred from barcode text. Buffered diagnostics never wait on serial.
+ * Register-level access avoids mixing SDK headers with kernel headers. */
 #include "line_sensors.h"
 #include "../robot_state.h"
 #include "../robot_config.h"
+#include "../subsystem1/telemetry.h"
+#include "code39.h"
+#include "barcode_sensor.h"
 
 #define ADC_BASE_ADDR   0x4004C000u
 #define ADC_CS_REG      (ADC_BASE_ADDR + 0x00u)
@@ -91,7 +93,7 @@ static void wait_button_level(bool pressed)
 static void wait_button_press(const char *surface)
 {
     wait_button_level(false);
-    tm_printf((UB*)"LINE: put LEFT (GP26) and RIGHT (GP27) steering sensors over %s, then press the GP%u button.\n",
+    tm_printf((UB*)"LINE: put ALL IR sensors (GP26/GP27/GP28) over %s, then press the GP%u button.\n",
               surface, (UINT)ROBOT_CAL_BUTTON_PIN);
     wait_button_level(true);
     wait_button_level(false); /* measure after release: hand off the robot */
@@ -109,10 +111,28 @@ static bool calibrate_surface(uint16_t average[3], const char *surface)
         for (unsigned i = 0; i < 3; ++i) sum[i] += line.raw[i];
         line.timestamp_ms = robot_now_ms();
         (void)robot_publish_line(&line);
-        robot_wait_period(start, ROBOT_LINE_PERIOD_MS, FALSE);
+        robot_wait_period(start, 10u, FALSE); /* 100 samples over 1 second */
     }
     for (unsigned i = 0; i < 3; ++i) average[i] = (uint16_t)(sum[i] / 100);
     return true;
+}
+#endif
+
+#if ROBOT_BARCODE_DEBUG
+static void publish_barcode_debug(BarcodeDebug *debug, const Code39 *decoder,
+                                  BarcodeDebugKind kind)
+{
+    debug->kind = kind;
+    debug->narrow_us = decoder->narrow;
+    debug->bias_us = decoder->bias_us;
+    debug->active = decoder->active;
+    debug->count = decoder->count;
+    debug->length = decoder->length;
+    debug->event = decoder->event;
+    debug->character = decoder->character;
+    for (unsigned i = 0; i < decoder->length; ++i) debug->text[i] = decoder->text[i];
+    debug->text[decoder->length] = 0;
+    telem_barcode_debug(debug);
 }
 #endif
 
@@ -148,13 +168,87 @@ void line_sensors_task(INT stacd, void *exinf)
     tm_printf((UB*)"LINE: %s. WHITE=%u/%u/%u BLACK=%u/%u/%u. Place black line BETWEEN GP26/GP27; both sensors on white.\n",
               ROBOT_SKIP_IR_CALIBRATION ? "preset calibration loaded" : "calibrated",
               white[0], white[1], white[2], black[0], black[1], black[2]);
+    Code39 barcode = {0};
+    bool barcode_black = false;
+#if ROBOT_BARCODE_DEBUG
+    BarcodeDebug debug = {.white = white[2], .black = black[2], .min_raw = 4095};
+    uint32_t debug_last_status = 0, debug_last_sample = 0;
+    bool debug_first = true;
+#endif
+    int contrast = (int)black[2] - white[2];
+    bool barcode_calibrated = white[2] <= 4095 && black[2] <= 4095 &&
+                              (contrast >= 200 || contrast <= -200);
+    if (!barcode_calibrated)
+        tm_printf((UB*)"BARCODE: GP28 calibration invalid; decoding disabled\n");
     for (;;) {
         UW start = robot_now_ms();
         RobotLine line = {0};
-        line.state = read_channels(line.raw)
+        bool adc_ok = read_channels(line.raw);
+        uint32_t sample_us = in_w(TIMER_TIMERAWL);
+#if ROBOT_BARCODE_DEBUG
+        debug.time_us = sample_us;
+        debug.raw = line.raw[2];
+        debug.adc_ok = adc_ok;
+        debug.enabled = barcode_calibrated;
+        debug.samples++;
+        if (adc_ok) {
+            if (debug.raw < debug.min_raw) debug.min_raw = debug.raw;
+            if (debug.raw > debug.max_raw) debug.max_raw = debug.raw;
+        } else {
+            debug.adc_errors++;
+        }
+        if (!debug_first && sample_us - debug_last_sample > debug.max_gap_us)
+            debug.max_gap_us = sample_us - debug_last_sample;
+        debug_last_sample = sample_us;
+#endif
+        line.state = adc_ok
             ? robot_line_classify(line.raw, white, black, &line.error) : ROBOT_LINE_FAULT;
         line.timestamp_ms = robot_now_ms();
         (void)robot_publish_line(&line);
+        if (adc_ok && barcode_calibrated) {
+            int level = ((int)line.raw[2] - white[2]) * 1000 / contrast;
+            barcode_black = barcode_sensor_is_black(level, barcode_black);
+#if ROBOT_BARCODE_DEBUG
+            debug.level = level;
+            debug.black_now = barcode_black;
+            /* Both transitions are useful even before framing finds '*'. */
+            if (barcode.initialized && barcode.black != barcode_black) {
+                debug.width_us = sample_us - barcode.changed;
+                debug.edges++;
+                publish_barcode_debug(&debug, &barcode, BARCODE_DEBUG_EDGE);
+            }
+#endif
+            if (code39_sample(&barcode, barcode_black, sample_us)) {
+                /* Existing numeric event telemetry carries payload length.
+                 * Full decoded text is printed by the low-priority logger. */
+                telem_log(TELEM_SRC_BARCODE, TELEM_EVT_BARCODE, (H)barcode.length);
+#if !ROBOT_BARCODE_DEBUG
+                tm_printf((UB*)"BARCODE: Code39 %s\n", barcode.text);
+#endif
+            }
+#if ROBOT_BARCODE_DEBUG
+            if (barcode.event != CODE39_NONE)
+                publish_barcode_debug(&debug, &barcode, BARCODE_DEBUG_DECODER);
+#endif
+        } else {
+            code39_reset(&barcode);
+#if ROBOT_BARCODE_DEBUG
+            debug.level = 0;
+#endif
+        }
+#if ROBOT_BARCODE_DEBUG
+        /* Independent of NAV and transitions: raw values always stay visible. */
+        if (debug_first || sample_us - debug_last_status >= ROBOT_BARCODE_STATUS_MS * 1000u) {
+            if (debug.samples == debug.adc_errors) debug.min_raw = 0;
+            publish_barcode_debug(&debug, &barcode, BARCODE_DEBUG_STATUS);
+            debug_first = false;
+            debug_last_status = sample_us;
+            debug.samples = debug.adc_errors = 0;
+            debug.min_raw = 4095;
+            debug.max_raw = 0;
+            debug.max_gap_us = 0;
+        }
+#endif
         robot_wait_period(start, ROBOT_LINE_PERIOD_MS, FALSE);
     }
 }

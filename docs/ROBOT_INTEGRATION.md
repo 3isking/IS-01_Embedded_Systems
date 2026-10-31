@@ -26,8 +26,8 @@ The stop/recovery descriptions below apply with that switch enabled.
 | Requirement | Status in this firmware |
 |---|---|
 | FR1 autonomous, no remote navigation | ✅ MQTT is publish-only (subscription removed). No input changes motion. |
-| FR2 line following | ✅ 3-sensor ADC (GP26–28), calibrated, P-steering at 10 ms. **Speed is duty %, not cm/s** (no encoders). |
-| FR3/FR4 barcode + turns | ❌ Not implemented: barcode grammar/finish pattern not agreed (A8/A9). Junctions/all-black → **stop**, never guessed. |
+| FR2 line following | ✅ ADC targets 2 ms (GP26/27 steering, GP28 barcode), motor/P-steering control at 10 ms. Slow profile: 12% cruise, 24–26% sharp outer. **Speed is duty %, not cm/s** (no encoders). |
+| FR3/FR4 barcode + turns | ⚠️ GP28 forward Code 39 reader + buffered serial diagnostics implemented; barcode-directed turns/finish remain unimplemented. See [barcode debugging](BARCODE_DEBUG.md). |
 | FR5/FR6 hump detect/height | ⚠️ Terrain task runs and publishes, but height stays **invalid** until encoder odometry exists. |
 | FR7 obstacle ≥30 cm | ✅ HC-SR04 (currently configured GP0/GP1; wiring selection preserved), median filter, BLOCKED ≤30 cm → obstacle hold until fresh CLEAR. |
 | FR8–FR10 scan, bypass, reacquire | ⚠️ Servo scan exists; automatic obstacle scans are disabled pending stopped acknowledgement. Bypass/reacquisition are not implemented. |
