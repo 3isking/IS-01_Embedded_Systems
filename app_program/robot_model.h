@@ -56,7 +56,10 @@ typedef struct {
 } RobotSnapshot;
 
 typedef struct {
-    uint32_t ready_since, lost_since;
+    uint32_t ready_since, lost_since, crossing_since, crossing_last_black;
+    bool crossing_pending;
+    uint32_t edge_since;
+    bool edge_pending;
     uint32_t recovery_since, recovery_checked, recovery_range_timestamp;
     uint8_t recovery_samples;
     bool recovery_pending;

@@ -6,6 +6,10 @@ _Static_assert(ROBOT_BASE_DUTY > 0 && ROBOT_SHARP_OUTER_DUTY > ROBOT_BASE_DUTY &
                ROBOT_SHARP_INNER_DUTY >= 0 &&
                ROBOT_SHARP_INNER_DUTY < ROBOT_SHARP_OUTER_DUTY,
                "Invalid forward/steep-turn duty bounds");
+_Static_assert(ROBOT_STEER_MIN_DUTY > 0 &&
+               ROBOT_STEER_MIN_DUTY <= ROBOT_STEER_DUTY &&
+               ROBOT_BASE_DUTY + ROBOT_STEER_DUTY <= 100,
+               "Invalid edge correction duty bounds");
 _Static_assert(ROBOT_STEER_DIRECTION == 1 || ROBOT_STEER_DIRECTION == -1,
                "ROBOT_STEER_DIRECTION must be +1 or -1");
 
@@ -127,19 +131,51 @@ RobotDecision robot_control_step(RobotControl *c, const RobotSnapshot *s,
         return stopped(ROBOT_OBSTACLE_HOLD, 0);
     }
     c->obstacle = false;
+    if (line_valid && c->crossing_pending) {
+        /* Ignore the short trailing side-branch edge after both-black. */
+        if (now - c->crossing_last_black < ROBOT_CROSSING_EXIT_MS &&
+            now - c->crossing_since < ROBOT_CROSSING_MAX_MS)
+            return (RobotDecision){ROBOT_BASE_DUTY, ROBOT_BASE_DUTY, ROBOT_FOLLOWING, 0};
+        c->crossing_pending = false;
+    }
     int16_t prev_error = c->last_error;
     int steer_error = s->line.error;
     if (line_both_black) {
-        /* If both sensors touch a wide curve after one side entered first,
-         * keep turning in that direction; if hit head-on (or lifted in air),
-         * pause without latching a permanent fault. */
-        if (c->last_error == 0) return stopped(ROBOT_LINE_WAIT, 0);
-        steer_error = c->last_error < 0 ? -1000 : 1000;
+        /* A crossbar often reaches one sensor first. Never carry that brief
+         * turn into both-black: prefer straight through the junction. Bound
+         * blind travel on a wide marking and require it to clear to retry. */
+        c->last_error = 0;
+        c->turn_ticks = 0;
+        c->edge_pending = false;
+        if (!c->crossing_pending) {
+            c->crossing_pending = true;
+            c->crossing_since = now;
+        }
+        c->crossing_last_black = now;
+        if (now - c->crossing_since >= ROBOT_CROSSING_MAX_MS)
+            return stopped(ROBOT_LINE_WAIT, 0);
+        return (RobotDecision){ROBOT_BASE_DUTY, ROBOT_BASE_DUTY, ROBOT_FOLLOWING, 0};
     } else if (!line_valid) {
         /* During a short line gap apply zero output, not blind forward motion. */
         return stopped(ROBOT_LINE_WAIT, 0);
     } else {
         c->last_error = s->line.error;
+    }
+    /* One sensor can reach a crossbar before the other. Observe while moving
+     * straight, before committing to a turn. Do not restart on sign changes:
+     * a persistent real bend must eventually get steering authority. */
+    if (steer_error == 0) {
+        c->edge_pending = false;
+    } else {
+        if (!c->edge_pending) {
+            c->edge_pending = true;
+            c->edge_since = now;
+        }
+        if (now - c->edge_since < ROBOT_JUNCTION_OBSERVE_MS) {
+            c->last_error = 0;
+            c->turn_ticks = 0;
+            return (RobotDecision){ROBOT_BASE_DUTY, ROBOT_BASE_DUTY, ROBOT_FOLLOWING, 0};
+        }
     }
     if (prev_error != 0 && ((steer_error < 0) != (prev_error < 0)))
         c->turn_ticks = 0;
@@ -150,7 +186,7 @@ RobotDecision robot_control_step(RobotControl *c, const RobotSnapshot *s,
         return (RobotDecision){ROBOT_BASE_DUTY, ROBOT_BASE_DUTY, ROBOT_FOLLOWING, 0};
     }
     int outer, inner;
-    if (mag >= 600) {
+    if (mag >= ROBOT_SHARP_ERROR) {
         /* Steep bend: drop inner wheel to 0% so the car pivots tightly without
          * overshooting across the tape, and ramp outer wheel torque if sustained. */
         if (c->turn_ticks < ROBOT_SHARP_BOOST_MAX) ++c->turn_ticks;
@@ -159,6 +195,7 @@ RobotDecision robot_control_step(RobotControl *c, const RobotSnapshot *s,
     } else {
         c->turn_ticks = 0;
         int correction = mag * ROBOT_STEER_DUTY / 1000;
+        if (correction < ROBOT_STEER_MIN_DUTY) correction = ROBOT_STEER_MIN_DUTY;
         outer = ROBOT_BASE_DUTY + correction;
         inner = ROBOT_BASE_DUTY - correction;
         if (inner < 0) inner = 0;
@@ -188,7 +225,7 @@ uint8_t robot_line_classify(const uint16_t raw[3], const uint16_t white[3],
     bool left_black = value[0] >= 600;
     bool right_black = value[1] >= 600;
     if (left_black && right_black)
-        return ROBOT_LINE_AMBIGUOUS; /* junction/wide marking: stop */
+        return ROBOT_LINE_AMBIGUOUS; /* junction/wide marking: bounded crossing */
     /* Proportional steering above a 15% white deadband so edge grazing curves
      * smoothly forward instead of snapping only at full black. */
     int left = value[0] >= 150 ? value[0] : 0;

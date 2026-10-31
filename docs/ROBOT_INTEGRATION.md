@@ -27,7 +27,7 @@ The stop/recovery descriptions below apply with that switch enabled.
 |---|---|
 | FR1 autonomous, no remote navigation | ✅ MQTT is publish-only (subscription removed). No input changes motion. |
 | FR2 line following | ✅ 3-sensor ADC (GP26–28), calibrated, P-steering at 10 ms. **Speed is duty %, not cm/s** (no encoders). |
-| FR3/FR4 barcode + turns | ❌ Not implemented: barcode grammar/finish pattern not agreed (A8/A9). Junctions/all-black → **stop**, never guessed. |
+| FR3/FR4 barcode + turns | ❌ Not implemented: barcode grammar/finish pattern not agreed (A8/A9). One-sided edge → 300 ms straight observation before turning; both-black → bounded straight crossing (250 ms), then stop until a fresh usable line reading. No barcode-directed turns. |
 | FR5/FR6 hump detect/height | ⚠️ Terrain task runs and publishes, but height stays **invalid** until encoder odometry exists. |
 | FR7 obstacle ≥30 cm | ✅ HC-SR04 (currently configured GP0/GP1; wiring selection preserved), median filter, BLOCKED ≤30 cm → obstacle hold until fresh CLEAR. |
 | FR8–FR10 scan, bypass, reacquire | ⚠️ Servo scan exists; automatic obstacle scans are disabled pending stopped acknowledgement. Bypass/reacquisition are not implemented. |
@@ -68,6 +68,34 @@ terrain_task (18, any)   ─┘          ▲    stop flag + tk_wup_tsk ──┘
   prevents recovery. Motor/watchdog/system and optional terrain hard stops
   still require a **local reset**. Test auto-resume with wheels secured off ground.
 * Duties in `robot_config.h` are bring-up guesses. Tune on lifted wheels.
+
+## Steering and crossroads tuning
+
+GP26/GP27 straddle the tape; GP28 is barcode-only. Edge corrections now
+use a minimum 18% differential (36% outer / 0% inner at the weakest edge),
+with proportional gain 32. A 30% differential now engages a 48–53% outer /
+0% inner pivot immediately, rather than waiting for 60%. Sensor and motor
+periods are 5 ms (200 Hz); measure actual loop jitter on target.
+Outside the crossing exit hold, both-white restores 18% straight cruise.
+
+A new one-sided edge starts `ROBOT_JUNCTION_OBSERVE_MS` (300 ms) of straight
+cruise before steering is allowed. This gives the other sensor time to reach
+a junction crossbar. Both-black during observation cancels the pending turn
+and immediately enters straight crossing; there is no stopped junction pause.
+If the edge remains one-sided for 300 ms, normal steering resumes. Centring
+resets observation. This also delays real bends: the two sensors cannot know
+whether the initial edge is a curve or a junction. Validate on tight bends.
+Safety checks continue every cycle; the delay is not a blocking sleep.
+Both-black drives straight at cruise for at most
+`ROBOT_CROSSING_MAX_MS` (250 ms). Persistent black then
+holds zero output until a fresh FOUND reading; it does not repeatedly retry.
+On exit, a 40 ms straight hold from the last both-black observation prevents
+brief trailing side-branch edges from commanding a turn. This hold never
+extends the 250 ms crossing allowance and never overrides stop checks.
+Startup and sensor-fault recovery still require FOUND, not both-black.
+Two sensors cannot distinguish a crossroads from every wide bend or finish
+mark. Test crossroads and wide bends at low speed; adjust the timeout to
+measured crossing time, not an assumed distance (there are no encoders).
 
 ## Bring-up checklist (do in order)
 
