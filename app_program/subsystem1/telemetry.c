@@ -2,6 +2,67 @@
 #include "telemetry.h"
 #include "telemetry_net.h"
 #include "../robot_state.h"
+#include "telemetry_log_buffer.h"
+#if TK_SUPPORT_SMP
+#include <tk/smp.h>
+#endif
+
+/* Static storage captures boot output too. Never call tm_printf here: this
+ * is called by the console itself, potentially with interrupts disabled. */
+LOCAL TelemLogBuffer serial_log;
+EXPORT volatile UW telem_serial_lock_drops;
+#if TK_SUPPORT_SMP
+LOCAL T_SPLOCK serial_log_lock;
+#endif
+
+LOCAL int serial_lock(UINT *state)
+{
+#if TK_SUPPORT_SMP
+    return ISpinTryLock(&serial_log_lock, state) == E_OK;
+#else
+    DI(*state);
+    return 1;
+#endif
+}
+
+LOCAL void serial_unlock(UINT state)
+{
+#if TK_SUPPORT_SMP
+    (void)ISpinUnlock(&serial_log_lock, state);
+#else
+    EI(state);
+#endif
+}
+
+EXPORT void telem_console_write(const unsigned char *buf, int size)
+{
+    UINT state;
+    if (size <= 0) return;
+    if (!serial_lock(&state)) {
+        (void)atomic_inc((UW *)&telem_serial_lock_drops);
+        return;
+    }
+    telem_log_buffer_put(&serial_log, (const char *)buf, (unsigned)size);
+    serial_unlock(state);
+}
+
+EXPORT int telem_net_log_peek(char *buf, int max)
+{
+    UINT state;
+    if (max <= 0 || !serial_lock(&state)) return 0;
+    unsigned n = telem_log_buffer_peek(&serial_log, buf, (unsigned)max);
+    serial_unlock(state);
+    return (int)n;
+}
+
+EXPORT int telem_net_log_consume(int size)
+{
+    UINT state;
+    if (size <= 0 || !serial_lock(&state)) return 0;
+    telem_log_buffer_consume(&serial_log, (unsigned)size);
+    serial_unlock(state);
+    return 1;
+}
 
 #define TELEM_EVT_SLOTS 32u
 
@@ -11,7 +72,13 @@ typedef struct {
     H value;
 } T_TELEM_EVT;
 
-LOCAL ID mbf_telem;
+typedef struct {
+    UW width_us, narrow_us;
+    UH raw;
+    UB classification;
+} BarcodeEdge;
+LOCAL ID mbf_telem, mbf_barcode, mbf_barcode_debug;
+LOCAL volatile UW barcode_debug_dropped;
 LOCAL volatile UW dropped, sequence;
 
 EXPORT ER telemetry_init(void)
@@ -21,7 +88,58 @@ EXPORT ER telemetry_init(void)
     cmbf.bufsz = TELEM_EVT_SLOTS * (sizeof(T_TELEM_EVT) + 4u);
     cmbf.maxmsz = sizeof(T_TELEM_EVT);
     mbf_telem = tk_cre_mbf(&cmbf);
-    return mbf_telem < E_OK ? mbf_telem : E_OK;
+    if (mbf_telem < E_OK) return mbf_telem;
+    cmbf.bufsz = 4u * (33u + 4u);
+    cmbf.maxmsz = 33;
+    mbf_barcode = tk_cre_mbf(&cmbf);
+    if (mbf_barcode < E_OK) return mbf_barcode;
+    cmbf.maxmsz = sizeof(BarcodeEdge);
+    cmbf.bufsz = 32u * (sizeof(BarcodeEdge) + 4u);
+    mbf_barcode_debug = tk_cre_mbf(&cmbf);
+    return mbf_barcode_debug < E_OK ? mbf_barcode_debug : E_OK;
+}
+
+EXPORT void telem_barcode_edge(UH raw, UW width_us, UW narrow_us, UB classification)
+{
+    BarcodeEdge e = {width_us, narrow_us, raw, classification};
+    if (mbf_barcode_debug <= 0 ||
+        tk_snd_mbf(mbf_barcode_debug, &e, sizeof(e), TMO_POL) != E_OK)
+        barcode_debug_dropped++;
+}
+
+EXPORT void telem_barcode_debug_drain(void)
+{
+    BarcodeEdge e;
+    static UW reported_drops;
+    /* Bound console work to eight bar records per second, not per ADC sample. */
+    for (unsigned n = 0; n < 8 && mbf_barcode_debug > 0; ++n) {
+        if (tk_rcv_mbf(mbf_barcode_debug, &e, TMO_POL) != (INT)sizeof(e)) break;
+        const char *kind = e.classification == 'S' ? "SHORT" :
+                           e.classification == 'L' ? "LONG" :
+                           e.classification == '!' ? "TOO_FAST" : "UNKNOWN";
+        tm_printf((UB*)"BC: raw=%u bar=%u us %s narrow=%u us\n",
+                  (UINT)e.raw, (UINT)e.width_us, kind, (UINT)e.narrow_us);
+    }
+    UW drops = barcode_debug_dropped;
+    if (drops != reported_drops) {
+        tm_printf((UB*)"BC: debug records dropped=%u (rate limited)\n", (UINT)drops);
+        reported_drops = drops;
+    }
+}
+
+EXPORT void telem_barcode(const char *text)
+{
+    unsigned n = 0;
+    while (n < 32 && text[n]) ++n;
+    if (!n || text[n] || mbf_barcode <= 0) return;
+    if (tk_snd_mbf(mbf_barcode, text, n, TMO_POL) != E_OK) dropped++;
+}
+
+EXPORT int telem_net_barcode(char *buf, int max)
+{
+    if (max < 33 || mbf_barcode <= 0) return 0;
+    int n = tk_rcv_mbf(mbf_barcode, buf, TMO_POL);
+    return n > 0 ? n : 0;
 }
 
 EXPORT void telem_log(UB src, UB evt, H value)

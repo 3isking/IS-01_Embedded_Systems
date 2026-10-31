@@ -19,6 +19,7 @@
 #define ROBOT_LINE_PERIOD_MS 5u /* 200 Hz steering; measure target loop jitter */
 #define ROBOT_LINE_MAX_AGE_MS 60u
 #define ROBOT_RANGE_MAX_AGE_MS 350u /* >= S5_FAULT_MS (300 ms) + loop margin */
+#define ROBOT_BARCODE_DEBUG 1 /* buffered bar-width diagnostics; 0 disables */
 #define ROBOT_LINE_LOSS_MS 300u
 #define ROBOT_CONTROL_MAX_GAP_MS 30u
 /* Slower drive profile, retaining the latest local drive-test tuning. */
@@ -26,10 +27,10 @@
 #define ROBOT_STEER_DUTY 32 /* proportional edge correction (<60% black) */
 #define ROBOT_STEER_MIN_DUTY 18 /* weakest edge: 36% outer / 0% inner */
 #define ROBOT_SHARP_ERROR 300 /* engage tight pivot at 30% differential, not 60% */
-#define ROBOT_JUNCTION_OBSERVE_MS 100u /* straight observation before committing to an edge turn */
+#define ROBOT_JUNCTION_OBSERVE_MS 150u /* straight observation before committing to an edge turn */
 #define ROBOT_CROSSING_MAX_MS 250u /* straight over both-black; stop if it persists */
 #define ROBOT_CROSSING_EXIT_MS 40u /* ignore brief side-branch edge after both-black */
-#define ROBOT_SHARP_OUTER_DUTY 48 /* immediate outer torque on significant error */
+#define ROBOT_SHARP_OUTER_DUTY 52 /* slightly faster tight turn; 52–57% outer duty */
 #define ROBOT_SHARP_BOOST_MAX 5 /* extra outer % ramped over sustained bend */
 #define ROBOT_SHARP_INNER_DUTY 0 /* inner wheel 0% on steep bend for tight pivot */
 #define ROBOT_STEER_DIRECTION (-1) /* -1 reverses turn side to match M1/M2 & IR wiring */

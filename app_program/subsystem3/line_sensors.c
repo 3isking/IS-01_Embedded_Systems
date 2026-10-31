@@ -1,11 +1,12 @@
-/* One owner for all three IR ADC channels, and the calibration button (GP20). This bring-up implementation samples
- * at 10 ms, not the report's unverified 1 ms barcode rate. No decoding is faked.
- * Register-level access avoids mixing Pico SDK headers with kernel headers.
- * No IRQ is used; calibration and classification run in task context.
- * GP28 is sampled for barcode telemetry only; GP26/GP27 own steering. */
+/* One owner for IR ADC and GP20 calibration. GP26/27 steer; GP28 decodes
+ * forward basic Code 39 at the configured sampling period. No navigation
+ * commands are inferred from barcode content. Register access avoids SDK/
+ * kernel header conflicts; sampling and decoding run in task context. */
 #include "line_sensors.h"
 #include "../robot_state.h"
 #include "../robot_config.h"
+#include "../subsystem1/telemetry.h"
+#include "code39.h"
 
 #define ADC_BASE_ADDR   0x4004C000u
 #define ADC_CS_REG      (ADC_BASE_ADDR + 0x00u)
@@ -148,13 +149,47 @@ void line_sensors_task(INT stacd, void *exinf)
     tm_printf((UB*)"LINE: %s. WHITE=%u/%u/%u BLACK=%u/%u/%u. Place black line BETWEEN GP26/GP27; both sensors on white.\n",
               ROBOT_SKIP_IR_CALIBRATION ? "preset calibration loaded" : "calibrated",
               white[0], white[1], white[2], black[0], black[1], black[2]);
+    Code39 barcode = {0};
+    bool barcode_black = false;
+#if ROBOT_BARCODE_DEBUG
+    uint16_t last_black_raw = 0;
+#endif
+    int contrast = (int)black[2] - white[2];
+    bool barcode_calibrated = white[2] <= 4095 && black[2] <= 4095 &&
+                              (contrast >= 200 || contrast <= -200);
+    if (!barcode_calibrated)
+        tm_printf((UB*)"BARCODE: GP28 calibration invalid; decoding disabled\n");
     for (;;) {
         UW start = robot_now_ms();
         RobotLine line = {0};
-        line.state = read_channels(line.raw)
+        bool adc_ok = read_channels(line.raw);
+        line.state = adc_ok
             ? robot_line_classify(line.raw, white, black, &line.error) : ROBOT_LINE_FAULT;
         line.timestamp_ms = robot_now_ms();
         (void)robot_publish_line(&line);
+        if (adc_ok && barcode_calibrated) {
+            int level = ((int)line.raw[2] - white[2]) * 1000 / contrast;
+            /* Hysteresis suppresses transitions from ADC edge noise. */
+            if (level >= 600) barcode_black = true;
+            else if (level <= 400) barcode_black = false;
+            uint32_t sample_us = in_w(TIMER_TIMERAWL);
+#if ROBOT_BARCODE_DEBUG
+            if (barcode_black) last_black_raw = line.raw[2];
+            if (barcode.initialized && barcode.black && !barcode_black &&
+                sample_us - barcode.sampled <= 20000u &&
+                sample_us - barcode.changed <= 2000000u) {
+                uint32_t width = sample_us - barcode.changed;
+                telem_barcode_edge(last_black_raw, width, barcode.narrow,
+                                  (UB)code39_width_class(width, barcode.narrow));
+            }
+#endif
+            if (code39_sample(&barcode, barcode_black, sample_us)) {
+                telem_barcode(barcode.text);
+                tm_printf((UB*)"BARCODE: Code39 %s\n", barcode.text);
+            }
+        } else {
+            code39_reset(&barcode);
+        }
         robot_wait_period(start, ROBOT_LINE_PERIOD_MS, FALSE);
     }
 }

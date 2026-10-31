@@ -38,6 +38,9 @@
 #define MQTT_UTK_TELEM_EVT_MAX  4	/* events per tick, keeps this task short */
 #define TOPIC_TELEM             "robot/IS01/telemetry"
 #define TOPIC_EVENT             "robot/IS01/event"
+#define TOPIC_LOG               "robot/IS01/log"
+#define TOPIC_BARCODE           "robot/IS01/barcode"
+#define MQTT_UTK_LOG_MAX        2 /* bounded work; status/events go first */
 
 static mqtt_client_t	*client;
 static ip_addr_t	broker_addr;
@@ -48,10 +51,12 @@ static void telem_timeout(void *arg);
 
 static void publish_done_cb(void *arg, err_t result)
 {
+	static err_t last_result = ERR_OK;
 	(void)arg;
-	if(result != ERR_OK) {
+	if(result != ERR_OK && result != last_result) {
 		tm_printf((UB*)"mqtt: publish failed, err=%d\n", (int)result);
 	}
+	last_result = result;
 }
 
 static void heartbeat_timeout(void *arg)
@@ -64,7 +69,6 @@ static void heartbeat_timeout(void *arg)
 
 	if(mqtt_client_is_connected(client)) {
 		len = tm_sprintf(payload, (const UB*)"hb %u", count++);
-		tm_printf((UB*)"mqtt: TX [" MQTT_TOPIC "] \"%s\"\n", payload);
 		(void)mqtt_publish(client, MQTT_TOPIC, payload, (u16_t)len,
 				   0 /* qos */, 0 /* retain */,
 				   publish_done_cb, NULL);
@@ -84,6 +88,9 @@ static void telem_timeout(void *arg)
 	char	buf[TELEM_JSON_MAX];
 	int	len;
 	int	n = 0;
+	static int log_pending_consume;
+	static char barcode_pending[33];
+	static int barcode_length;
 
 	(void)arg;
 
@@ -101,6 +108,28 @@ static void telem_timeout(void *arg)
 					   0 /* qos */, 0 /* retain */,
 					   publish_done_cb, NULL);
 			n++;
+		}
+		/* At most one decoded barcode per tick, before diagnostic logs. */
+		if(!barcode_length)
+			barcode_length = telem_net_barcode(barcode_pending, sizeof(barcode_pending));
+		if(barcode_length > 0 &&
+		   mqtt_publish(client, TOPIC_BARCODE, barcode_pending, (u16_t)barcode_length,
+				0, 0, publish_done_cb, NULL) == ERR_OK)
+			barcode_length = 0;
+		/* Best-effort serial mirror. On output-ring backpressure retain the
+		 * chunk for next tick. No completion callback that prints errors:
+		 * logging a log-publish failure would feed the console back to itself. */
+		for(n = 0; n < MQTT_UTK_LOG_MAX; n++) {
+			if(log_pending_consume) {
+				if(!telem_net_log_consume(log_pending_consume)) break;
+				log_pending_consume = 0;
+			}
+			len = telem_net_log_peek(buf, TELEM_NET_LOG_CHUNK);
+			if(len <= 0) break;
+			if(mqtt_publish(client, TOPIC_LOG, buf, (u16_t)len,
+					0 /* qos */, 0 /* retain */, NULL, NULL) != ERR_OK)
+				break;
+			log_pending_consume = len;
 		}
 	}
 

@@ -2,98 +2,51 @@
 #include "telemetry.h"
 #include "../robot_state.h"
 #include "../robot_config.h"
-#if TM_WIFI_CYW43
-#include "cyw43_utk.h"
-#endif
 
-#if TM_WIFI_CYW43
-static const char *wifi_state_str(int32_t link)
-{
-    switch (link) {
-    case 0:  return "DOWN";
-    case 1:  return "JOINING";
-    case 2:  return "NOIP";
-    case 3:  return "UP";
-    case -1: return "FAIL";
-    case -2: return "NONET";
-    case -3: return "BADAUTH";
-    default: return "?";
-    }
-}
-#endif
-
-/* Debug output belongs in a low-priority task, never the motor control loop.
- * robot_snapshot releases its mutex before we format or print anything. */
+/* Low-priority, compact diagnostics. Full sensor detail stays in MQTT status.
+ * Poll once a second; print on mode/fault changes or a five-second heartbeat. */
 static void nav_status_task(INT stacd, void *exinf)
 {
     (void)stacd; (void)exinf;
     static const char *const modes[] = {
-        "INITIALISING", "DISARMED", "FOLLOWING", "LINE_WAIT", "OBSTACLE_HOLD", "FAULT_STOP"
+        "INIT", "DISARMED", "FOLLOW", "LINE_WAIT", "OBSTACLE", "FAULT"
     };
-    static const char *const lines[] = {"INIT", "FOUND", "LOST", "BOTH_BLACK", "FAULT"};
-    static const char *const ranges[] = {"INIT", "CLEAR", "BLOCKED", "FAULT"};
+    bool printed = false;
+    UW last_print = 0;
+    UB last_mode = 0, last_faults = 0, last_stop = 0;
+    ER last_error = E_OK;
 #if !ROBOT_ULTRASONIC_STOP_ENABLE
-    tm_printf((UB*)"WARNING: ultrasonic stopping DISABLED for testing; no obstacle protection\n");
+    tm_printf((UB*)"WARNING: ultrasonic stopping DISABLED; no obstacle protection\n");
 #endif
     for (;;) {
+#if ROBOT_BARCODE_DEBUG
+        telem_barcode_debug_drain();
+#endif
         RobotSnapshot s;
+        UW now = robot_now_ms();
         ER er = robot_snapshot(&s);
         if (er == E_OK) {
-            UW now = robot_now_ms();
-            const char *mode = s.mode < sizeof(modes) / sizeof(modes[0]) ? modes[s.mode] : "?";
-            const char *line = s.line.state < sizeof(lines) / sizeof(lines[0]) ? lines[s.line.state] : "?";
-            const char *range = s.range.state < sizeof(ranges) / sizeof(ranges[0]) ? ranges[s.range.state] : "?";
-            const char *wait = "NONE";
-            if (s.mode == ROBOT_FAULT_STOP)
-                wait = (s.stop_latched & (UB)~ROBOT_SENSOR_FAULTS) ?
-                       "RESET_REQUIRED" : "SENSOR_RECOVERY";
-            if (s.mode == ROBOT_INITIALISING) {
-                if (s.line.state == ROBOT_LINE_INIT) wait = "CAL_IR";
-                else if (s.line.state == ROBOT_LINE_AMBIGUOUS) wait = "BOTH_BLACK(air/black)";
-                else if (s.line.state != ROBOT_LINE_FOUND ||
-                         now - s.line.timestamp_ms > ROBOT_LINE_MAX_AGE_MS) wait = "IR_NOT_READY";
-                else if (ROBOT_ULTRASONIC_STOP_ENABLE &&
-                         s.range.state == ROBOT_RANGE_INIT) wait = "US_INIT";
-                else if (ROBOT_ULTRASONIC_STOP_ENABLE &&
-                         s.range.state == ROBOT_RANGE_BLOCKED) wait = "US_BLOCKED";
-                else if (ROBOT_ULTRASONIC_STOP_ENABLE &&
-                         (s.range.state != ROBOT_RANGE_CLEAR || s.range.error ||
-                          !s.range.distance_cm ||
-                          now - s.range.timestamp_ms > ROBOT_RANGE_MAX_AGE_MS)) wait = "US_NOT_READY";
-                else wait = "DWELL";
-            }
-            tm_printf((UB*)"NAV: drive=%u test=%u mode=%s wait=%s duty=%d/%d stop=%u [motor=%u line=%u range=%u system=%u] faults=%u\n",
-                      (UINT)(ROBOT_DRIVE_ENABLE && !APP_TEST), (UINT)APP_TEST, mode, wait,
-                      (INT)s.motor.left_duty, (INT)s.motor.right_duty, (UINT)s.stop_latched,
-                      (UINT)!!(s.stop_latched & ROBOT_FAULT_MOTOR),
-                      (UINT)!!(s.stop_latched & ROBOT_FAULT_LINE),
-                      (UINT)!!(s.stop_latched & ROBOT_FAULT_RANGE),
-                      (UINT)!!(s.stop_latched & ROBOT_FAULT_SYSTEM), (UINT)s.faults);
-#if TM_WIFI_CYW43
-            T_CYW43_UTK_STATUS w;
-            cyw43_utk_get_status(&w);
-            uint32_t ip = w.ip_addr;
-            tm_printf((UB*)"NAV: wifi=%s ip=%u.%u.%u.%u mqtt=%s | IR GP26=%u GP27=%u barcode GP28=%u line=%s steer=%d age=%u ms | range=%u cm %s err=%u age=%u ms | motor age=%u ms gap_max=%u ms\n",
-                      w.ready ? wifi_state_str(w.link_status) : "INIT",
-                      (UINT)(ip & 0xffu), (UINT)((ip >> 8) & 0xffu),
-                      (UINT)((ip >> 16) & 0xffu), (UINT)((ip >> 24) & 0xffu),
-                      (s.faults & ROBOT_FAULT_NETWORK) ? "WAIT" : "OK",
-                      (UINT)s.line.raw[0], (UINT)s.line.raw[1], (UINT)s.line.raw[2],
-                      line, (INT)s.line.error, (UINT)(now - s.line.timestamp_ms),
-                      (UINT)s.range.distance_cm, range, (UINT)s.range.error,
-                      (UINT)(now - s.range.timestamp_ms), (UINT)(now - s.motor.timestamp_ms),
-                      (UINT)s.motor_gap_max_ms);
-#else
-            tm_printf((UB*)"NAV: IR GP26=%u GP27=%u barcode GP28=%u line=%s steer=%d age=%u ms | range=%u cm %s err=%u age=%u ms | motor age=%u ms gap_max=%u ms\n",
-                      (UINT)s.line.raw[0], (UINT)s.line.raw[1], (UINT)s.line.raw[2],
-                      line, (INT)s.line.error, (UINT)(now - s.line.timestamp_ms),
-                      (UINT)s.range.distance_cm, range, (UINT)s.range.error,
-                      (UINT)(now - s.range.timestamp_ms), (UINT)(now - s.motor.timestamp_ms),
-                      (UINT)s.motor_gap_max_ms);
+            if (!printed || last_error != E_OK || s.mode != last_mode ||
+                s.faults != last_faults || s.stop_latched != last_stop ||
+                now - last_print >= 5000u) {
+                const char *mode = s.mode < sizeof(modes)/sizeof(modes[0]) ? modes[s.mode] : "?";
+                tm_printf((UB*)"NAV: %s duty=%d/%d fault=%u stop=%u\n",
+                          mode, (INT)s.motor.left_duty, (INT)s.motor.right_duty,
+                          (UINT)s.faults, (UINT)s.stop_latched);
+#if ROBOT_BARCODE_DEBUG
+                tm_printf((UB*)"BC: GP28 raw=%u\n", (UINT)s.line.raw[2]);
 #endif
-        } else {
-            tm_printf((UB*)"NAV: snapshot unavailable (%d); retrying next second\n", (INT)er);
+                printed = true;
+                last_print = now;
+                last_mode = s.mode;
+                last_faults = s.faults;
+                last_stop = s.stop_latched;
+            }
+        } else if (er != last_error || now - last_print >= 5000u) {
+            tm_printf((UB*)"NAV: snapshot error %d\n", (INT)er);
+            last_print = now;
         }
+        last_error = er;
         tk_dly_tsk(1000);
     }
 }

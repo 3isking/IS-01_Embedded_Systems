@@ -266,12 +266,10 @@ EXPORT void us_task(INT stacd, void *exinf)
 	US_READING	r;
 	ER		er;
 	ER		last_er = E_OK;
-	UW		err_run = 0;
 	UH		code, filt = S5_DIST_BAD;
 	UB		err;
 	UB		state = S5_ST_INIT, new_state;
 	UW		clear_run = 0;
-	UW		print_div = 0;
 	SYSTIM		now;
 	UW		last_valid_ms, last_start_ms = 0, last_report_ms;
 	UH		win[S5_MEDIAN_LEN];
@@ -437,29 +435,16 @@ EXPORT void us_task(INT stacd, void *exinf)
 		if (er == US_OK) {
 			s5_last_mm = r.dist_mm;
 			s5_ok_count++;
-			err_run = 0;
-			if (state != S5_ST_CLEAR && clear_run > 0) {
-				/* show every reading of the BLOCKED -> CLEAR count */
-				print_div = 0;
-				tm_printf((UB*)"ultrasonic: %4d.%d cm  filtered %d cm  %s  (clear %d/%d)\n",
-					  r.dist_mm / 10, r.dist_mm % 10, filt, state_str(state),
-					  clear_run, S5_CLEAR_COUNT);
-			} else if (++print_div >= 5) {	/* 2 lines per second */
-				print_div = 0;
-				tm_printf((UB*)"ultrasonic: %4d.%d cm  filtered %d cm  %s  rise=%d us echo=%d us\n",
-					  r.dist_mm / 10, r.dist_mm % 10, filt, state_str(state),
-					  r.rise_us, r.pulse_us);
-			}
+			/* Routine readings stay in telemetry; no per-ping console dump. */
 		} else {
 			s5_err_count++;
-			/* when the error starts, then once per second */
-			if (er != last_er || ++err_run >= 1000 / S5_US_PERIOD_MS) {
+			/* Print only a changed error; state transitions are logged above. */
+			if (er != last_er) {
 				tm_printf((UB*)"ultrasonic: %s %s  (Trig=GP%d Echo=GP%d, echo pin=%d, rise=%d us pulse=%d us, ok=%d err=%d)\n",
 					  (code == S5_DIST_NONE) ? "INFO" : "ERROR",
 					  us_err_str(er), S5_US_TRIG_PIN, S5_US_ECHO_PIN,
 					  gpio_get_val(S5_US_ECHO_PIN), r.rise_us, r.pulse_us,
 					  s5_ok_count, s5_err_count);
-				err_run = 0;
 			}
 		}
 		last_er = er;

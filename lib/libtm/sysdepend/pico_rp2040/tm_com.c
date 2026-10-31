@@ -41,6 +41,11 @@
 
 #ifdef PICO_RP2040
 
+/* Non-project builds retain the traditional console unless explicitly muted. */
+#ifndef TM_SERIAL_OUTPUT
+#define TM_SERIAL_OUTPUT 1
+#endif
+
 /* UART register definition (Use UART0) */
 #define UART_BASE              0x40034000
 
@@ -62,7 +67,7 @@
  */
 #define UART_TX_SPIN_LIMIT	200000
 
-#if TM_CONSOLE_UART
+#if TM_CONSOLE_UART && TM_SERIAL_OUTPUT
 LOCAL void uart_snd_dat(const UB* buf, INT size)
 {
 	UB	*b;
@@ -82,14 +87,22 @@ LOCAL void uart_snd_dat(const UB* buf, INT size)
 IMPORT void tm_usb_console_put(const UB *buf, INT size);
 #endif
 
+/* Optional application sink. No network or RTOS waits in the console path. */
+extern void telem_console_write(const unsigned char *, int) __attribute__((weak));
+
 EXPORT	void	tm_snd_dat( const UB* buf, INT size )
 {
-#if TM_CONSOLE_USB_CDC
+#if TM_MQTT
+	if (telem_console_write) telem_console_write(buf, size);
+#endif
+#if TM_CONSOLE_USB_CDC && TM_SERIAL_OUTPUT
 	tm_usb_console_put(buf, size);
 #endif
-#if TM_CONSOLE_UART
+#if TM_CONSOLE_UART && TM_SERIAL_OUTPUT
 	uart_snd_dat(buf, size);
 #endif
+	(void)buf;
+	(void)size;
 }
 
 EXPORT	void	tm_rcv_dat( UB* buf, INT size )
