@@ -1,4 +1,5 @@
 #include "robot_state.h"
+#include "robot_config.h"
 
 static ID state_mutex, stop_flag;
 static volatile ID motor_task_id;
@@ -46,6 +47,10 @@ void robot_set_armed(void) { armed = TRUE; }
 
 void robot_request_stop(UB cause)
 {
+#if !ROBOT_ULTRASONIC_STOP_ENABLE
+    cause &= (UB)~ROBOT_FAULT_RANGE;
+#endif
+    if (!cause) return;
     if (stop_flag > 0) tk_set_flg(stop_flag, cause);
     ID tid = motor_task_id;
     if (tid > 0 && tid != tk_get_tid()) tk_wup_tsk(tid);
@@ -64,7 +69,10 @@ UB robot_stop_latched(void)
         return ROBOT_FAULT_SYSTEM;
     return (UB)flags.flgptn;
 }
-BOOL robot_range_blocked(void) { return range_blocked; }
+BOOL robot_range_blocked(void)
+{
+    return ROBOT_ULTRASONIC_STOP_ENABLE && range_blocked;
+}
 static void fault(UB mask, BOOL bad)
 {
     /* Only called while Mstate is held. Never overwrite another owner's bit. */
@@ -93,13 +101,17 @@ ER robot_publish_line(const RobotLine *line)
     fault(ROBOT_FAULT_LINE, line->state == ROBOT_LINE_FAULT ||
                            line->state == ROBOT_LINE_AMBIGUOUS);
     tk_unl_mtx(state_mutex);
+    /* Only this sensor's publisher withdraws its request. The controller
+     * still holds zero output until the combined healthy-data dwell passes. */
+    if (line->state == ROBOT_LINE_FOUND)
+        tk_clr_flg(stop_flag, (UINT)~ROBOT_FAULT_LINE);
     return E_OK;
 }
 ER robot_publish_range(const RobotRange *range)
 {
     if (!range) return E_PAR;
-    /* Hard range faults latch until reset; BLOCKED pauses and wakes motor_task
-     * immediately so motion resumes once ultrasonic returns to CLEAR. */
+    /* Invalid range requests an immediate stop. Only healthy CLEAR data
+     * withdraws this sensor's request; controller recovery adds a dwell. */
     BOOL bad = range->error || !range->distance_cm ||
                range->state == ROBOT_RANGE_FAULT;
     if (armed && bad)
@@ -110,6 +122,8 @@ ER robot_publish_range(const RobotRange *range)
     fault(ROBOT_FAULT_RANGE, bad);
     range_blocked = !bad && range->state == ROBOT_RANGE_BLOCKED;
     tk_unl_mtx(state_mutex);
+    if (!bad && range->state == ROBOT_RANGE_CLEAR)
+        tk_clr_flg(stop_flag, (UINT)~ROBOT_FAULT_RANGE);
     if (armed && range_blocked) {
         ID tid = motor_task_id;
         if (tid > 0 && tid != tk_get_tid()) tk_wup_tsk(tid);

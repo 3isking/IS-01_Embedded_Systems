@@ -84,6 +84,7 @@ LOCAL volatile BOOL	echo_armed;
 LOCAL volatile UW	echo_t_rise;
 LOCAL volatile UW	echo_t_fall;
 LOCAL volatile BOOL	echo_rose;
+LOCAL volatile BOOL	echo_bad;
 EXPORT volatile UW	s5_echo_irqs;		/* interrupt count (test) */
 
 /* ISR: bounded -- timestamp, clear our bits, maybe set a flag.  No loops. */
@@ -101,11 +102,23 @@ LOCAL void echo_isr(UINT intno)
 	if (!echo_armed) {
 		return;				/* stray edge between pings */
 	}
-	if ((st & EDGE_HIGH(S5_US_ECHO_PIN)) && !echo_rose) {
+	/* Both latched edges have no recoverable pulse width: assigning
+	   'now' to both used to turn delayed IRQs/noise into a 0 us / 1 cm
+	   obstacle.  Repeated or out-of-order edges are ambiguous too.
+	   Reject, never turn an invalid capture into CLEAR or a distance. */
+	if (st == ECHO_EDGES ||
+	    ((st & EDGE_HIGH(S5_US_ECHO_PIN)) && echo_rose) ||
+	    ((st & EDGE_LOW(S5_US_ECHO_PIN)) && !echo_rose)) {
+		echo_bad = TRUE;
+		echo_armed = FALSE;
+		tk_set_flg(flg_eecho, EECHO_DONE);
+		return;
+	}
+	if (st & EDGE_HIGH(S5_US_ECHO_PIN)) {
 		echo_t_rise = now;
 		echo_rose = TRUE;
 	}
-	if ((st & EDGE_LOW(S5_US_ECHO_PIN)) && echo_rose) {
+	if (st & EDGE_LOW(S5_US_ECHO_PIN)) {
 		echo_t_fall = now;
 		echo_armed = FALSE;
 		tk_set_flg(flg_eecho, EECHO_DONE);
@@ -188,11 +201,18 @@ EXPORT ER us_init(void)
 
 LOCAL void send_trigger(void)
 {
+	UINT intsts;
+
+	/* Prevent USB/WiFi/tick preemption stretching a 12 us trigger into
+	   milliseconds. Mask this core only for the short pulse, NEVER for
+	   the echo wait; motor control and the other core remain independent. */
+	DI(intsts);
 	gpio_set_val(S5_US_TRIG_PIN, 0);
 	us_delay_us(2);
 	gpio_set_val(S5_US_TRIG_PIN, 1);
 	us_delay_us(12);			/* >= 10 us, with margin */
 	gpio_set_val(S5_US_TRIG_PIN, 0);
+	EI(intsts);
 }
 
 EXPORT ER us_measure(US_READING *out)
@@ -209,8 +229,11 @@ EXPORT ER us_measure(US_READING *out)
 		UINT	ptn;
 		TMO	tmo = (TMO)((S5_US_RISE_TIMEOUT_US + US_MAX_PULSE_US) / 1000 + 2);
 
+		echo_armed = FALSE;
 		tk_clr_flg(flg_eecho, ~EECHO_DONE);
+		out_w(IO_INTR(S5_US_ECHO_PIN), ECHO_EDGES); /* discard stale edges */
 		echo_rose  = FALSE;
+		echo_bad   = FALSE;
 		echo_armed = TRUE;
 		t_trig = us_time_us();
 		send_trigger();
@@ -221,8 +244,14 @@ EXPORT ER us_measure(US_READING *out)
 			echo_armed = FALSE;
 			return echo_rose ? US_ERR_NO_FALL : US_ERR_NO_RISE;
 		}
+		if (echo_bad) {
+			return US_ERR_GLITCH;
+		}
 		t_rise = echo_t_rise;
 		t_fall = echo_t_fall;
+		if (out != NULL) {
+			out->rise_us = (UW)(t_rise - t_trig);
+		}
 		if ((UW)(t_rise - t_trig) > S5_US_RISE_TIMEOUT_US) {
 			return US_ERR_NO_RISE;
 		}
@@ -249,6 +278,20 @@ EXPORT ER us_measure(US_READING *out)
 #endif
 
 	pulse = (UW)(t_fall - t_rise);
+	if (out != NULL) {
+		out->rise_us = (UW)(t_rise - t_trig);
+	}
+	/* The HC-SR04 is specified from 2 cm. Sub-minimum pulses are not
+	   trustworthy distances, but MUST NOT authorize motion either. Keep
+	   their raw width for diagnostics; normal BAD/freshness rules stop
+	   the car if they persist. Real in-range close echoes remain BLOCKED. */
+	if (pulse < (S5_US_MIN_RANGE_MM * 10000UL + 1714UL) / 1715UL) {
+		if (out != NULL) {
+			out->pulse_us = pulse;
+			out->dist_mm = us_to_mm(pulse);
+		}
+		return US_ERR_GLITCH;
+	}
 	if (pulse > US_MAX_PULSE_US) {
 		return US_ERR_NO_FALL;
 	}
@@ -267,6 +310,7 @@ EXPORT const char *us_err_str(ER er)
 	case US_ERR_NO_RISE:	return "no echo pulse - check power, wiring, Trig/Echo swap";
 	case US_ERR_NO_FALL:	return "out of range";
 	case US_ERR_TIMER:	return "1 us timer not running";
+	case US_ERR_GLITCH:	return "ambiguous echo edges / sub-minimum pulse - check noise or IRQ latency";
 	default:		return "?";
 	}
 }

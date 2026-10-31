@@ -5,13 +5,13 @@
 
 ER robot_state_init(void);
 ER robot_snapshot(RobotSnapshot *out); /* bounded 1-tick lock; check return */
-UB robot_stop_latched(void);          /* lock-free read of latched stop bits */
+UB robot_stop_latched(void);          /* hard latches + current sensor stop requests */
 BOOL robot_range_blocked(void);       /* lock-free read of current obstacle hold */
 UW robot_now_ms(void);                /* common monotonic 32-bit clock */
 void robot_wait_period(UW start_ms, UW period_ms, BOOL interruptible);
 void robot_set_motor_task(ID tid);
 void robot_set_armed(void);           /* motor task, once launch conditions pass */
-void robot_request_stop(UB cause);    /* latched independent of snapshot mutex */
+void robot_request_stop(UB cause);    /* immediate request independent of snapshot mutex */
 ER robot_publish_line(const RobotLine *line);
 ER robot_publish_range(const RobotRange *range);
 ER robot_publish_terrain(const TerrainTelemetry *terrain);

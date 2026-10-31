@@ -4,6 +4,23 @@ Branch `RobotIntegration`. Source of truth for wiring: the Week 6 report,
 section 2 (Robo Pico pin map). Decisions follow Tribunal 1 (CR1 compact data,
 obstacle stop top priority, telemetry lowest priority and outbound only).
 
+## Temporary ultrasonic test bypass
+
+**Obstacle protection is currently OFF:**
+`ROBOT_ULTRASONIC_STOP_ENABLE = 0` in `app_program/robot_config.h`.
+Range readings and faults remain visible in telemetry, but cannot inhibit
+startup, stop motion, or prevent line-fault recovery. Line, motor/watchdog
+and system protections remain active. A startup console warning identifies
+this test build. Test with wheels lifted or in a clear area.
+
+Servo scans/PWM are also temporarily disabled (`S5_USE_SCAN = 0`,
+`S5_SCAN_STARTUP = 0` in `app_program/subsystem5/s5_config.h`). GP17 is
+held LOW; servo power is not switched off. Power off before disconnecting
+or inspecting a thrashing servo. Motor settings and pins are unchanged.
+
+Set the switch back to **1**, rebuild and flash to restore ultrasonic stopping.
+The stop/recovery descriptions below apply with that switch enabled.
+
 ## What is integrated
 
 | Requirement | Status in this firmware |
@@ -12,10 +29,10 @@ obstacle stop top priority, telemetry lowest priority and outbound only).
 | FR2 line following | ✅ 3-sensor ADC (GP26–28), calibrated, P-steering at 10 ms. **Speed is duty %, not cm/s** (no encoders). |
 | FR3/FR4 barcode + turns | ❌ Not implemented: barcode grammar/finish pattern not agreed (A8/A9). Junctions/all-black → **stop**, never guessed. |
 | FR5/FR6 hump detect/height | ⚠️ Terrain task runs and publishes, but height stays **invalid** until encoder odometry exists. |
-| FR7 obstacle ≥30 cm | ✅ HC-SR04 (GP6/GP7), median filter, BLOCKED ≤30 cm → latched stop. |
-| FR8–FR10 scan, bypass, reacquire | ❌ Not implemented (no servo driver, no encoders). Obstacle = **stop and hold until reset**. |
+| FR7 obstacle ≥30 cm | ✅ HC-SR04 (currently configured GP0/GP1; wiring selection preserved), median filter, BLOCKED ≤30 cm → obstacle hold until fresh CLEAR. |
+| FR8–FR10 scan, bypass, reacquire | ⚠️ Servo scan exists; automatic obstacle scans are disabled pending stopped acknowledgement. Bypass/reacquisition are not implemented. |
 | FR11 telemetry ≥5 Hz | ✅ 200 ms status JSON + event queue (needs `NET=lwip MQTT=1`). |
-| FR12 stop paths | ✅ Stop flag + wakeup, latched; stale line (>60 ms) or range (>250 ms), line lost >300 ms, ambiguous line, sensor fault, control-loop overrun (>30 ms) → stop. Timed PWM commands (30 ms) expire if the motor task stalls. |
+| FR12 stop paths | ✅ Stop flag + wakeup; stale line (>60 ms) or CLEAR range (>350 ms), line lost >300 ms and sensor faults stop motion. Sensor-only faults recover after a 1 s healthy-data dwell; motor/watchdog/system hard stops remain reset-only. Timed PWM commands (30 ms) expire if the motor task stalls. |
 | FR13 finish | ❌ Pattern not agreed; robot stops on ambiguity instead. |
 
 Missing pieces need hardware/course decisions, not code guesses:
@@ -42,10 +59,15 @@ terrain_task (18, any)   ─┘          ▲    stop flag + tk_wup_tsk ──┘
 
 * `ROBOT_DRIVE_ENABLE 0` in `app_program/robot_config.h` → PWM duty is
   rejected by the driver itself. `TEST=1` builds are always inhibited.
-* With drive enabled, the robot launches only after 2 s of continuously
-  healthy line (centre on line) **and** CLEAR range. After launch any
-  latched stop needs a **local reset** (no automatic resume).
-* Duties are bring-up guesses (base 25 %, steer ±15 %). Tune on lifted wheels.
+* With drive enabled, initial launch requires `ROBOT_START_DWELL_MS` (500 ms)
+  of fresh, healthy line **and** CLEAR range.
+* **Sensor-only FAULT_STOP automatically resumes** after
+  `ROBOT_SENSOR_RECOVERY_MS` (1000 ms) of fresh, healthy line + CLEAR range,
+  with at least `ROBOT_SENSOR_RECOVERY_SAMPLES` (3) distinct range updates.
+  A blocked path, stale/invalid data, interrupted control loop or disabled drive
+  prevents recovery. Motor/watchdog/system and optional terrain hard stops
+  still require a **local reset**. Test auto-resume with wheels secured off ground.
+* Duties in `robot_config.h` are bring-up guesses. Tune on lifted wheels.
 
 ## Bring-up checklist (do in order)
 
@@ -81,7 +103,7 @@ Topic `robot/IS01/telemetry` (5 Hz):
 | `seq`, `t` | sequence number, ms since boot (gaps = drops) |
 | `mode` | 0 init, 1 disarmed, 2 following, 3 line wait, 4 obstacle hold, 5 fault stop |
 | `fault` | bits: 1 network, 2 motor, 4 line, 8 terrain, 16 range, 32 system |
-| `stop` | latched stop causes (same bits) |
+| `stop` | shared stop requests (same bits); sensor bits withdraw on healthy publication, but mode stays FAULT_STOP during the controller's recovery dwell |
 | `line` | `st` 0 init/1 found/2 lost/3 ambiguous/4 fault, `err`, `age` ms |
 | `range` | `cm` (0 bad, 511 none), `st` 0 init/1 clear/2 blocked/3 fault, `age` |
 | `duty` | commanded left/right % (not measured speed) |
@@ -93,7 +115,8 @@ Events on `robot/IS01/event` (mode changes). The heartbeat topic is kept.
 
 ## Tests
 
-* `bash tools/test_robot.sh` — host: start/stop policy, line classifier,
+* `bash tools/test_robot.sh` — host: start/stop and sensor recovery policy,
+  real RobotState stop-flag integration, ultrasonic capture, line classifier,
   telemetry buffer bound, terrain algorithm. (VS Code: *Test Robot (host)*.)
 * `TEST=1` on target: S1-T01..03, S2-M01..03, S3-L01..02, S4-U03..04,
   S5-U01..11. Record results in `testing/*/TEST_LOG.md`.

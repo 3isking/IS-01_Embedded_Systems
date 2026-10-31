@@ -30,7 +30,10 @@ void motor_task(INT stacd, void *exinf)
             decision = robot_control_step(&control, &snapshot, now,
                                            ROBOT_DRIVE_ENABLE && !APP_TEST);
         }
-        if (decision.stop_causes) robot_request_stop(decision.stop_causes);
+        /* Sensor history belongs to control.latched and its recovery dwell.
+         * Do not reassert withdrawn sensor flags every stopped cycle. */
+        UB permanent = decision.stop_causes & (UB)~ROBOT_SENSOR_FAULTS;
+        if (permanent) robot_request_stop(permanent);
         if (control.started && !armed) {
             robot_set_armed();
             armed = true;

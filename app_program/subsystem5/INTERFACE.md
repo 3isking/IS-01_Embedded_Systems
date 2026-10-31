@@ -4,14 +4,34 @@ Owner: Buddy 5 (2500338). Code: `app_program/subsystem5/`. Only subsystem 5 writ
 Pins and tunable settings: `app_program/subsystem5/s5_config.h`.
 Include `"../subsystem5/subsystem5.h"` to use them.
 
+## Temporary test bypass
+
+`ROBOT_ULTRASONIC_STOP_ENABLE` is currently **0** in `../robot_config.h`.
+The sensor still measures/publishes/logs its actual state, but its BLOCKED,
+FAULT, INIT and stale data do **not** inhibit robot motion or startup.
+Line, motor/watchdog and system stops remain active. Restore **1** and
+rebuild/flash to re-enable obstacle protection; the normal motion rules below
+apply only with that switch enabled.
+
+Servo testing is also paused: `S5_USE_SCAN = 0`, `S5_SCAN_STARTUP = 0`.
+The task holds the configured servo signal GP17 LOW using SIO (no servo PWM),
+without disabling the shared PWM peripheral or changing motor settings.
+This removes software pulse commands, not servo power. If it still thrashes,
+power off and disconnect the servo, then check actual signal wiring and the
+servo supply/common ground. Do not reconnect until the cause is isolated.
+
 ## Integrated robot (branch RobotIntegration)
 
-- Pins: Robo Pico **GP6 Trig / GP7 Echo**, servo GP15 (`s5_config.h` section 1, checked against `robot_config.h`); Echo via the 10k/15k divider.
+- Current wiring selection is preserved: **GP0 Trig / GP1 Echo**, servo GP17 (`S5_BENCH = 1` in `s5_config.h`). The report's alternative map is GP6/GP7, servo GP15; do not change the selection without checking physical wiring. Echo must be level-shifted to ≤3.3 V.
 - Every published reading also goes to RobotState (`robot_publish_range`). After launch,
-  BLOCKED, FAULT, or range data older than 250 ms (a run of bad echoes) latches a stop
-  in Motor Control until local reset. A single bad echo is held, never treated as clear.
+  BLOCKED pauses motion and may resume after CLEAR. FAULT or stale CLEAR data
+  (older than `ROBOT_RANGE_MAX_AGE_MS`, currently 350 ms) enters FAULT_STOP.
+  Sensor-only FAULT_STOP automatically recovers after 1000 ms of continuously
+  fresh, healthy line + CLEAR range, with at least 3 distinct range updates.
+  A malformed pulse faults immediately; ordinary missing echoes hold the last
+  state until the timeout. Neither is ever treated as clear.
 - Beep disabled (`S5_BEEP 0` in `s5_config.h`): the report baseline has no buzzer.
-- Servo scan and width/clearance estimate (FR8) are implemented (`scan.c`, IF-S5-03) and run while BLOCKED. During a scan the range data is not refreshed, so Motor Control's 250 ms age check keeps the car stopped. Bypass motion and line reacquisition (FR9-FR10) are **not implemented** (they need Motor Control's motion interface).
+- Servo scan and width/clearance estimate (FR8) are implemented (`scan.c`, IF-S5-03). Startup scanning is currently disabled for drive testing, and automatic scanning on BLOCKED is disabled (`S5_SCAN_ON_BLOCK = 0`): the robot still needs a stopped acknowledgement before obstacle scanning. Bypass motion and line reacquisition (FR9-FR10) are **not implemented** (they need Motor Control's motion interface).
 
 ## What subsystem 5 provides
 
@@ -37,7 +57,7 @@ Copies under S5's mutex (`TA_INHERIT`, 5 ms bounded wait). Returns `E_OK`, `E_PA
 |---|---|---|
 | `dist_cm` | UH (9 bits used) | cm, median of the last 3 valid readings, 1–510. **0 = bad reading**, **511 = nothing in range** (Tribunal 1, CR1) |
 | `state` | UB | `S5_ST_INIT` 0, `CLEAR` 1, `BLOCKED` 2, `FAULT` 3 |
-| `err` | UB | reason for the last reading: 0 ok, 1 no echo, 2 echo stuck high, 3 out of range, 4 timer |
+| `err` | UB | reason for the last reading: 0 ok, 1 no echo, 2 echo stuck high, 3 out of range, 4 timer, 5 ambiguous echo/glitch |
 | `echo_us` | UW | raw echo time in µs (0 if none) — kept 32-bit, Tribunal 1 |
 | `t_ms` | UW | `tk_get_tim()` low word when measured; age = now − `t_ms` |
 
@@ -62,7 +82,9 @@ During a scan `flg_obstacle` stays BLOCKED and the range data is not refreshed (
 
 - Filtered (median of 3) distance ≤ 30 cm → BLOCKED. Worst case object-to-stop-command ≈ 2 × 70 ms + measurement + Motor Control's 10 ms ≈ 155 ms, inside the Tribunal 1 limit of 200 ms (checked by test S5-U12 and printed every 5 s).
 - CLEAR needs 3 readings in a row > 35 cm (or nothing in range).
-- Bad readings never create CLEAR; a run of them for 300 ms → FAULT.
+- Bad readings never create CLEAR; ordinary missing echoes for 300 ms → FAULT.
+- Coalesced, repeated or out-of-order Echo edges and pulses below the sensor's 2 cm minimum are bad captures (`US_ERR_GLITCH`), not distances. They cause immediate FAULT so a genuinely too-close target cannot be hidden by the previous CLEAR sample. They never authorize motion; valid 2–30 cm echoes still block normally.
+- After FAULT, both median count and write index reset so recovery cannot reuse old close readings.
 - `S5_STOP_CM` = 30 is a placeholder from FR7; final value from A15 (speed × latency + braking distance).
 
 ## What subsystem 5 needs from others (to agree, not implemented here)
@@ -76,6 +98,15 @@ During a scan `flg_obstacle` stays BLOCKED and the range data is not refreshed (
 | Telemetry (Buddy 1) | Which S5 fields go into RobotState (proposal: `dist_cm`, `state`) | FR11 telemetry |
 | Team | Fault-byte bit number for S5 (proposal: FAULT state sets it) | Shared fault byte (Tribunal 1, 20:29) |
 
+## Diagnosing false short readings on the robot
+
+- Use the root project's robot build, not the separate `embproject/` copy. Confirm the boot line matches your actual wiring (currently `Trig=GP0 Echo=GP1` with `S5_BENCH = 1`); Echo must use the voltage divider.
+- State-change and periodic logs include captured trigger-to-rise delay and Echo width. `ambiguous echo edges / sub-minimum pulse` indicates a rejected capture and immediate safe stop. A large or changing rise delay can suggest IRQ timing trouble, but only a scope/logic analyser can distinguish actual Echo timing from delayed software timestamps.
+- **Automatic motion can resume after sensor recovery.** A blocked path, stale data, new bad echo, unhealthy line, disabled drive or a control-loop scheduling gap restarts the recovery dwell. Motor/watchdog, system and optional terrain hard stops still require local reset.
+- Compare a stationary run with a secured wheels-off-ground motor run, keeping the sensor view unchanged. Errors only with motors running suggest supply/ground noise or vibration, but do not prove the cause. Power off before disconnecting motors or the servo for isolation tests.
+- Check sensor supply/GND, short secure Echo wiring away from motor leads, and whether the beam sees the chassis or floor. Never suppress all 1–30 cm readings: that would hide real obstacles.
+- Host capture regressions run with `bash tools/test_robot.sh`; real robot validation and scope/logic-analyser measurements are still required.
+
 ## Integration tests (run with the partner)
 
 | ID | With | Steps | Pass |
@@ -88,7 +119,7 @@ During a scan `flg_obstacle` stays BLOCKED and the range data is not refreshed (
 
 - Priority: S5 now uses 16–17 (Week 6 rank P3, after Motor P1 and Line P2). Proposed bands for `TEAM.md` section 4, by Week 6 rank: Motor 12–13, Line 14–15, Obstacle 16–17, Terrain 18, Barcode 19, WiFi 20–21 (template defaults differ — team to agree).
 - Pins: bench uses Grove 1 (GP0 Trig / GP1 Echo); Week 6 table says GP6/GP7. All S5 pins and settings are in `s5_config.h` (section 1 lists both boards).
-- **Scan trigger (needs Buddy 2):** on the bench the scan starts as soon as BLOCKED starts. On the car it must start only after Motor Control acknowledges "stopped" (Section 6.3); switch `S5_SCAN_ON_BLOCK` off and trigger it from that acknowledgement.
+- **Scan trigger (needs Buddy 2):** on the bench the scan starts as soon as BLOCKED starts. On the car it must start only after Motor Control acknowledges "stopped" (Section 6.3); `S5_SCAN_ON_BLOCK` now defaults off on the robot; triggering from that acknowledgement remains to be implemented.
 - **Servo pin / PWM:** Maker Pi Pico bench GP16 (ESP-01 socket, slice 0A); Robo Pico GP15 (slice 7B, Week 6). Neither shares a slice with the motors (4, 5).
 - **GPIO interrupt (needs agreement):** S5 captures Echo with the GPIO edge interrupt IO_IRQ_BANK0 (interrupt 13). All GPIO pins share this one interrupt and only one handler can be registered. If Motor Control's encoders also use GPIO interrupts (rather than PIO), the team needs one shared dispatcher. Until then S5 can switch to polling with `S5_ECHO_IRQ 0`.
 - Kernel objects used by S5: 2 tasks (us_task 16, beep_task 17), 3 event flags (obstacle, Eecho, beep), 1 mutex, 1 interrupt handler (13), PWM slices 0 (servo, bench) and 1 (buzzer). Without `beep.c`: 1 task, 2 flags.

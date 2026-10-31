@@ -15,8 +15,8 @@
  *	  8. servo scan at start-up and on BLOCKED (scan.c, optional)
  *
  *	Safety rules (Week 6 design, Tribunal 1):
- *	  - an invalid reading never produces CLEAR (a short run of bad
- *	    readings holds the last state; after S5_FAULT_MS it is FAULT)
+ *	  - an invalid reading never produces CLEAR (ordinary missing echoes
+ *	    hold the last state until S5_FAULT_MS; malformed pulses FAULT now)
  *	  - BLOCKED as soon as the filtered distance is <= S5_STOP_CM;
  *	    CLEAR needs S5_CLEAR_COUNT filtered readings beyond S5_CLEAR_CM
  *	  - no valid reading for S5_FAULT_MS -> FAULT (treat as STOP)
@@ -105,6 +105,7 @@ LOCAL const char *err_str(UB e)
 	case S5_ERR_STUCK_HIGH:		return "echo stuck high";
 	case S5_ERR_OUT_OF_RANGE:	return "out of range";
 	case S5_ERR_TIMER:		return "timer";
+	case S5_ERR_GLITCH:		return "echo glitch";
 	default:			return "ok";
 	}
 }
@@ -138,6 +139,7 @@ EXPORT UB s5_err_code(ER er)
 	case US_ERR_NO_RISE:	return S5_ERR_NO_ECHO;
 	case US_ERR_BUSY:	return S5_ERR_STUCK_HIGH;
 	case US_ERR_NO_FALL:	return S5_ERR_OUT_OF_RANGE;
+	case US_ERR_GLITCH:	return S5_ERR_GLITCH;
 	default:		return S5_ERR_TIMER;
 	}
 }
@@ -281,6 +283,14 @@ EXPORT void us_task(INT stacd, void *exinf)
 
 	(void)stacd; (void)exinf;
 
+#if !S5_USE_SCAN
+	/* Disabling scans must also stop servo signalling, not merely leave
+	   the input floating or keep a previous centre-hold PWM running.
+	   Select SIO LOW on this pin only; do not disable/reset shared PWM. */
+	gpio_set_val(S5_SERVO_PIN, 0);
+	gpio_set_pin(S5_SERVO_PIN, GPIO_MODE_OUT);
+	tm_printf((UB*)"scan: disabled -- servo GP%d held LOW (no PWM)\n", S5_SERVO_PIN);
+#endif
 	er = us_init();
 	while (er < E_OK) {
 		/* repeat, so it is seen even if the terminal connects late */
@@ -326,6 +336,7 @@ EXPORT void us_task(INT stacd, void *exinf)
 		skip_period = FALSE;
 
 		r.pulse_us = 0;
+		r.rise_us  = 0;
 		r.dist_mm  = 0;
 		t_start_us = us_time_us();
 		er = us_measure(&r);
@@ -348,9 +359,14 @@ EXPORT void us_task(INT stacd, void *exinf)
 		/* --- 2. filter + decide --- */
 		new_state = state;
 		if (code == S5_DIST_BAD) {
-			if ((UW)(now.lo - last_valid_ms) >= S5_FAULT_MS) {
+			/* A malformed/sub-minimum pulse could also be a dangerously
+			   close target. Do not keep driving on the previous CLEAR:
+			   stop immediately, then require healthy recovery data. */
+			if (er == US_ERR_GLITCH ||
+			    (UW)(now.lo - last_valid_ms) >= S5_FAULT_MS) {
 				new_state = S5_ST_FAULT;
 				win_n = 0;		/* old readings are stale now */
+				win_i = 0;		/* refill the prefix used by median */
 			}
 			clear_run = 0;			/* never move towards CLEAR */
 		} else {
@@ -396,8 +412,9 @@ EXPORT void us_task(INT stacd, void *exinf)
 
 		/* --- 4. report the change, beep --- */
 		if (new_state != state) {
-			tm_printf((UB*)"ultrasonic: >>> %s -> %s  (filtered %d cm, raw %d, %s)\n",
-				  state_str(state), state_str(new_state), filt, code, err_str(err));
+			tm_printf((UB*)"ultrasonic: >>> %s -> %s  (filtered %d cm, raw %d, rise %d us, echo %d us, %s)\n",
+				  state_str(state), state_str(new_state), filt, code,
+				  r.rise_us, r.pulse_us, err_str(err));
 			if (new_state == S5_ST_BLOCKED) {
 				s5_beep(1);
 			} else if (new_state == S5_ST_CLEAR && state == S5_ST_BLOCKED) {
@@ -429,17 +446,19 @@ EXPORT void us_task(INT stacd, void *exinf)
 					  clear_run, S5_CLEAR_COUNT);
 			} else if (++print_div >= 5) {	/* 2 lines per second */
 				print_div = 0;
-				tm_printf((UB*)"ultrasonic: %4d.%d cm  filtered %d cm  %s\n",
-					  r.dist_mm / 10, r.dist_mm % 10, filt, state_str(state));
+				tm_printf((UB*)"ultrasonic: %4d.%d cm  filtered %d cm  %s  rise=%d us echo=%d us\n",
+					  r.dist_mm / 10, r.dist_mm % 10, filt, state_str(state),
+					  r.rise_us, r.pulse_us);
 			}
 		} else {
 			s5_err_count++;
 			/* when the error starts, then once per second */
 			if (er != last_er || ++err_run >= 1000 / S5_US_PERIOD_MS) {
-				tm_printf((UB*)"ultrasonic: %s %s  (Trig=GP%d Echo=GP%d, echo pin=%d, ok=%d err=%d)\n",
+				tm_printf((UB*)"ultrasonic: %s %s  (Trig=GP%d Echo=GP%d, echo pin=%d, rise=%d us pulse=%d us, ok=%d err=%d)\n",
 					  (code == S5_DIST_NONE) ? "INFO" : "ERROR",
 					  us_err_str(er), S5_US_TRIG_PIN, S5_US_ECHO_PIN,
-					  gpio_get_val(S5_US_ECHO_PIN), s5_ok_count, s5_err_count);
+					  gpio_get_val(S5_US_ECHO_PIN), r.rise_us, r.pulse_us,
+					  s5_ok_count, s5_err_count);
 				err_run = 0;
 			}
 		}

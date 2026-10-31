@@ -37,6 +37,7 @@
 #define S5_ERR_STUCK_HIGH	2	/* Echo high before trigger: stuck/short */
 #define S5_ERR_OUT_OF_RANGE	3	/* echo longer than max range: nothing there */
 #define S5_ERR_TIMER		4	/* 1 us timer not running */
+#define S5_ERR_GLITCH		5	/* ambiguous Echo capture: not a distance */
 
 typedef struct {
 	UH	dist_cm;	/* 9-bit code, median of last 3 valid readings */

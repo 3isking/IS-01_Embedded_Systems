@@ -17,10 +17,27 @@ static RobotDecision stopped(uint8_t mode, uint8_t causes)
 RobotDecision robot_control_step(RobotControl *c, const RobotSnapshot *s,
                                 uint32_t now, bool enabled)
 {
+#if !ROBOT_ULTRASONIC_STOP_ENABLE
+    /* Policy-only bypass: keep real range data/faults in RobotState and
+     * telemetry. Mask ONLY range inputs here, including prior range history;
+     * line recovery must not wait for an intentionally bypassed sensor. */
+    RobotSnapshot without_range = *s;
+    without_range.range = (RobotRange){now, 511, ROBOT_RANGE_CLEAR, 0};
+    without_range.stop_latched &= (uint8_t)~ROBOT_FAULT_RANGE;
+    without_range.faults &= (uint8_t)~ROBOT_FAULT_RANGE;
+    s = &without_range;
+    c->latched &= (uint8_t)~ROBOT_FAULT_RANGE;
+#endif
     c->latched |= s->stop_latched;
-    if (c->latched)
+    c->latched |= s->faults & (ROBOT_FAULT_MOTOR | ROBOT_FAULT_SYSTEM);
+    if (c->latched & ~ROBOT_SENSOR_FAULTS) {
+        c->recovery_pending = false;
         return stopped(ROBOT_FAULT_STOP, c->latched);
-    if (!enabled) return stopped(ROBOT_DISARMED, 0);
+    }
+    if (!enabled) {
+        c->recovery_pending = false;
+        return stopped(ROBOT_DISARMED, 0);
+    }
 
     bool line_fresh = now - s->line.timestamp_ms <= ROBOT_LINE_MAX_AGE_MS;
     bool range_fresh = now - s->range.timestamp_ms <= ROBOT_RANGE_MAX_AGE_MS;
@@ -31,6 +48,46 @@ RobotDecision robot_control_step(RobotControl *c, const RobotSnapshot *s,
     bool range_valid = range_fresh && range_ok;
     bool range_blocked = range_ok && s->range.state == ROBOT_RANGE_BLOCKED;
     bool line_valid = line_fresh && s->line.state == ROBOT_LINE_FOUND;
+
+    if (c->latched) {
+        /* Only sensor faults may auto-recover. Publishers withdraw their
+         * sensor stop bits on a healthy update; local history remains latched
+         * here until BOTH sensors stay healthy. A frozen snapshot, blocked
+         * path, disabled drive or interrupted control loop cannot re-arm. */
+        bool healthy = line_valid && range_valid &&
+                       s->range.state == ROBOT_RANGE_CLEAR &&
+                       !(s->faults & ROBOT_SENSOR_FAULTS) &&
+                       !(s->stop_latched & ROBOT_SENSOR_FAULTS);
+        if (!healthy) {
+            c->recovery_pending = false;
+        } else if (!c->recovery_pending ||
+                   now - c->recovery_checked > ROBOT_CONTROL_MAX_GAP_MS) {
+            c->recovery_pending = true;
+            c->recovery_since = now;
+            c->recovery_range_timestamp = s->range.timestamp_ms;
+            c->recovery_samples = 1;
+        } else {
+            if (c->recovery_range_timestamp != s->range.timestamp_ms) {
+                c->recovery_range_timestamp = s->range.timestamp_ms;
+                if (c->recovery_samples < ROBOT_SENSOR_RECOVERY_SAMPLES)
+                    ++c->recovery_samples;
+            }
+            if (now - c->recovery_since >= ROBOT_SENSOR_RECOVERY_MS &&
+                c->recovery_samples >= ROBOT_SENSOR_RECOVERY_SAMPLES) {
+                c->latched = 0;
+                c->recovery_pending = false;
+                c->ready_pending = false;
+                c->lost_pending = false;
+                c->obstacle = false;
+                c->last_error = 0;
+                c->turn_ticks = 0;
+                /* Keep this cycle stopped; next cycle rechecks all inputs. */
+                return stopped(ROBOT_INITIALISING, 0);
+            }
+        }
+        c->recovery_checked = now;
+        return stopped(ROBOT_FAULT_STOP, c->latched);
+    }
 
     if (!c->started) {
         /* No launch on stale data, a junction, failed calibration or a blocked
@@ -45,10 +102,8 @@ RobotDecision robot_control_step(RobotControl *c, const RobotSnapshot *s,
         if (!c->started) return stopped(ROBOT_INITIALISING, 0);
     }
 
-    if (s->faults & (ROBOT_FAULT_MOTOR | ROBOT_FAULT_SYSTEM))
-        c->latched |= s->faults & (ROBOT_FAULT_MOTOR | ROBOT_FAULT_SYSTEM);
-    /* While BLOCKED, us_task sweeps the servo (~2-3 s) before pinging again;
-     * hold at zero duty until a fresh CLEAR reading arrives. */
+    /* A stale BLOCKED sample still holds at zero duty; only fresh CLEAR
+     * data can permit motion. Stale CLEAR instead enters sensor recovery. */
     if (!range_valid && !range_blocked) c->latched |= ROBOT_FAULT_RANGE;
     if (!line_fresh || s->line.state == ROBOT_LINE_INIT ||
         s->line.state == ROBOT_LINE_FAULT)

@@ -18,9 +18,11 @@
 #define US_ERR_NO_RISE	(-1002)	/* Echo never went HIGH: no sensor / no power / pins swapped */
 #define US_ERR_NO_FALL	(-1003)	/* Echo stayed HIGH past max range: nothing in range */
 #define US_ERR_TIMER	(-1004)	/* RP2040 1 us timer is not counting */
+#define US_ERR_GLITCH	(-1005)	/* ambiguous Echo edges / zero-width pulse */
 
 typedef struct {
 	UW	pulse_us;	/* Echo HIGH time in microseconds */
+	UW	rise_us;	/* captured trigger-to-rise delay (diagnostic) */
 	UW	dist_mm;	/* distance in millimetres */
 } US_READING;
 

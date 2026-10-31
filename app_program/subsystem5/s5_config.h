@@ -43,11 +43,11 @@
 #define S5_BEEP			0	/* 1 beep BLOCKED, 2 beeps CLEAR (beep.c).
 					   0 = integrated robot: the report
 					   baseline has no buzzer             */
-#define S5_USE_SCAN		1	/* servo scan (scan.c, drv_servo.c)    */
-#define S5_SCAN_STARTUP		1	/* one test sweep at power-up          */
-#define S5_SCAN_ON_BLOCK	1	/* scan when BLOCKED starts -- BENCH
-					   ONLY: on the car, scan after Motor
-					   Control's "stopped" ack instead     */
+#define S5_USE_SCAN		0	/* TEMP test: servo signal held LOW;
+					   no PWM or scan while testing drive */
+#define S5_SCAN_STARTUP		0	/* no power-up sweep during drive test */
+#define S5_SCAN_ON_BLOCK	0	/* robot needs Motor Control's
+					   "stopped" ack first                */
 #define S5_ECHO_IRQ		1	/* 1 = Echo by interrupt, 0 = polling  */
 
 /* =====================================================================
@@ -65,6 +65,7 @@
  * ===================================================================== */
 #define S5_US_PERIOD_MS		70	/* ping interval, >= 60.  70 keeps the
 					   worst detect->stop under 200 ms    */
+#define S5_US_MIN_RANGE_MM	20	/* below sensor spec: BAD, never CLEAR */
 #define S5_US_MAX_RANGE_MM	3000	/* farther = "nothing in range"        */
 #define S5_US_RISE_TIMEOUT_US	5000	/* trigger -> Echo high, normally 0.5 ms */
 

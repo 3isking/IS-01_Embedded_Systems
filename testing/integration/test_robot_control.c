@@ -27,8 +27,114 @@ static RobotControl started(void)
     return c;
 }
 
+static void recovery_dwell(RobotControl *c, RobotSnapshot *s, uint32_t start)
+{
+    for (uint32_t elapsed = 0; elapsed < ROBOT_SENSOR_RECOVERY_MS; elapsed += 10) {
+        RobotDecision d = step(c, s, start + elapsed);
+        assert(d.mode == ROBOT_FAULT_STOP && !d.left_duty && !d.right_duty);
+    }
+    RobotDecision d = step(c, s, start + ROBOT_SENSOR_RECOVERY_MS);
+    assert(d.mode == ROBOT_INITIALISING && !d.left_duty && !d.right_duty && !c->latched);
+    d = step(c, s, start + ROBOT_SENSOR_RECOVERY_MS + 10);
+    assert(d.mode == ROBOT_FOLLOWING && d.left_duty > 0 && d.right_duty > 0);
+}
+
+static void test_sensor_recovery(void)
+{
+    RobotControl c = started();
+    RobotSnapshot s = healthy(3000);
+    s.range.error = 1;
+    assert(step(&c, &s, 3000).mode == ROBOT_FAULT_STOP);
+    s = healthy(3010);
+    recovery_dwell(&c, &s, 3010);
+    assert(c.last_error == 0 && c.turn_ticks == 0);
+
+    /* Recover combined line/range faults, but never while a publisher is
+     * still asserting a stop or the path is blocked. */
+    c = started();
+    s = healthy(3000);
+    s.stop_latched = ROBOT_SENSOR_FAULTS;
+    for (uint32_t t = 3000; t < 5000; t += 10)
+        assert(step(&c, &s, t).mode == ROBOT_FAULT_STOP);
+    assert(!c.recovery_pending);
+    s.stop_latched = 0;
+    s.range.state = ROBOT_RANGE_BLOCKED;
+    for (uint32_t t = 5000; t < 7000; t += 10)
+        assert(step(&c, &s, t).mode == ROBOT_FAULT_STOP);
+    s.range.state = ROBOT_RANGE_CLEAR;
+    recovery_dwell(&c, &s, 7000);
+
+    /* A new bad echo, line ambiguity, or a live fault restarts the dwell. */
+    c = started();
+    c.latched = ROBOT_FAULT_RANGE;
+    s = healthy(3000);
+    for (uint32_t t = 3000; t < 3500; t += 10) step(&c, &s, t);
+    s.range.error = 5;
+    assert(step(&c, &s, 3500).mode == ROBOT_FAULT_STOP && !c.recovery_pending);
+    s.range.error = 0;
+    step(&c, &s, 3510);
+    s.line.state = ROBOT_LINE_AMBIGUOUS;
+    assert(step(&c, &s, 3520).mode == ROBOT_FAULT_STOP && !c.recovery_pending);
+    s.line.state = ROBOT_LINE_FOUND;
+    s.faults = ROBOT_FAULT_LINE;
+    assert(step(&c, &s, 3530).mode == ROBOT_FAULT_STOP && !c.recovery_pending);
+    s.faults = 0;
+    recovery_dwell(&c, &s, 3540);
+
+    /* A frozen range sample cannot count as a stream of healthy echoes. */
+    c = started();
+    c.latched = ROBOT_FAULT_RANGE;
+    s = healthy(3000);
+    for (uint32_t t = 3000; t < 5000; t += 10) {
+        s.line.timestamp_ms = t;
+        RobotDecision d = robot_control_step(&c, &s, t, true);
+        assert(d.mode == ROBOT_FAULT_STOP && !d.left_duty && !d.right_duty);
+    }
+    assert(c.latched && !c.recovery_pending);
+    recovery_dwell(&c, &s, 5000);
+
+    /* A stalled control loop cannot jump straight over the recovery dwell. */
+    c = started();
+    c.latched = ROBOT_FAULT_RANGE;
+    s = healthy(3000);
+    step(&c, &s, 3000);
+    step(&c, &s, 3010);
+    assert(step(&c, &s, 5000).mode == ROBOT_FAULT_STOP);
+    assert(c.recovery_since == 5000);
+    recovery_dwell(&c, &s, 5000);
+
+    /* Disabling drive resets recovery rather than rearming in the background. */
+    c = started();
+    c.latched = ROBOT_FAULT_LINE;
+    s = healthy(3000);
+    step(&c, &s, 3000);
+    assert(robot_control_step(&c, &s, 3010, false).mode == ROBOT_DISARMED);
+    assert(!c.recovery_pending && c.latched);
+    recovery_dwell(&c, &s, 5000);
+
+    /* Motor/watchdog, system and optional terrain stop history never auto-clears,
+     * even if the live fault and the event flag later disappear. */
+    const uint8_t permanent[] = {ROBOT_FAULT_MOTOR, ROBOT_FAULT_SYSTEM, ROBOT_FAULT_TERRAIN};
+    for (unsigned i = 0; i < sizeof(permanent); ++i) {
+        c = started();
+        s = healthy(3000);
+        s.stop_latched = permanent[i] | ROBOT_FAULT_RANGE;
+        assert(step(&c, &s, 3000).mode == ROBOT_FAULT_STOP);
+        s.stop_latched = 0;
+        for (uint32_t t = 3010; t < 6000; t += 10)
+            assert(step(&c, &s, t).mode == ROBOT_FAULT_STOP);
+        assert(c.latched & permanent[i]);
+    }
+
+    c = started();
+    c.latched = ROBOT_FAULT_RANGE;
+    s = healthy(UINT32_MAX - 500);
+    recovery_dwell(&c, &s, UINT32_MAX - 500);
+}
+
 int main(void)
 {
+    test_sensor_recovery();
     RobotControl c = {0};
     RobotSnapshot s = healthy(0);
     RobotDecision d = robot_control_step(&c, &s, 0, false);
@@ -76,7 +182,7 @@ int main(void)
     assert(d.left_duty == 0 && d.mode == ROBOT_FAULT_STOP && (stale_clear.latched & ROBOT_FAULT_RANGE));
     d = step(&c, &s, 5540); /* fresh CLEAR resumes FOLLOWING */
     assert(d.left_duty == ROBOT_BASE_DUTY && d.right_duty == ROBOT_BASE_DUTY && d.mode == ROBOT_FOLLOWING);
-    s.stop_latched = ROBOT_FAULT_LINE; /* latched fault stops permanently */
+    s.stop_latched = ROBOT_FAULT_LINE; /* asserted sensor fault must stop */
     assert(step(&c, &s, 5550).mode == ROBOT_FAULT_STOP);
 
     /* Short line loss outputs zero; 300 ms latches. */

@@ -12,6 +12,13 @@ cannot command movement: driver calls from non-owner tasks are rejected, and
 `motor_stop()` from another task becomes a latched stop request
 (`robot_request_stop()`), which also wakes `motor_task` immediately.
 
+Sensor-only `FAULT_STOP` (line/ultrasonic) now auto-recovers after 1 s of
+continuously fresh, healthy line and CLEAR range, with at least 3 distinct
+range updates. A new fault, blocked path or disabled drive prevents recovery.
+**Motion may restart automatically** after that dwell. Motor/watchdog, system
+and optional terrain hard stops remain reset-only. The motor task never feeds
+its local sensor-fault history back into the shared stop flag.
+
 - `drv_motor.c/.h` — PWM driver (unchanged API), plus owner enforcement and a
   hard duty inhibit when `ROBOT_DRIVE_ENABLE` is 0 or in `TEST=1` builds.
 - `motor_config.h` — pins and polarity. Verify polarity with wheels lifted.

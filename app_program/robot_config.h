@@ -6,18 +6,26 @@
  * Enabling drive arms automatically after calibration + healthy startup dwell;
  * a local power/reset starts a new run. There is no remote navigation input. */
 #define ROBOT_DRIVE_ENABLE 1
+/* TEMPORARY TEST BYPASS: 0 logs range but disables ALL ultrasonic motion
+ * inhibits (startup, obstacle, stale data and faults). Restore 1 to protect
+ * against obstacles. Other sensor/motor/system protections stay enabled. */
+#ifndef ROBOT_ULTRASONIC_STOP_ENABLE
+#define ROBOT_ULTRASONIC_STOP_ENABLE 0
+#endif
 #define ROBOT_START_DWELL_MS 500u
+#define ROBOT_SENSOR_RECOVERY_MS 1000u /* continuous healthy line + clear range */
+#define ROBOT_SENSOR_RECOVERY_SAMPLES 3u /* distinct range updates, not loop ticks */
 #define ROBOT_MOTOR_PERIOD_MS 10u
 #define ROBOT_LINE_PERIOD_MS 10u /* bring-up rate, NOT the unproven 1 ms barcode target */
 #define ROBOT_LINE_MAX_AGE_MS 60u
 #define ROBOT_RANGE_MAX_AGE_MS 350u /* >= S5_FAULT_MS (300 ms) + loop margin */
 #define ROBOT_LINE_LOSS_MS 300u
 #define ROBOT_CONTROL_MAX_GAP_MS 30u
-/* Slower drive profile: cruise and turn duties reduced by about 25%. */
-#define ROBOT_BASE_DUTY 26 /* percent, NOT measured cm/s; straight cruise duty */
-#define ROBOT_STEER_DUTY 23 /* gentle edge proportional trim (<60% black) */
-#define ROBOT_SHARP_OUTER_DUTY 47 /* outer wheel on steep bend (>=60% black) */
-#define ROBOT_SHARP_BOOST_MAX 8 /* extra outer % ramped over sustained bend */
+/* Slower drive profile, retaining the latest local drive-test tuning. */
+#define ROBOT_BASE_DUTY 18 /* percent, NOT measured cm/s; straight cruise duty */
+#define ROBOT_STEER_DUTY 20 /* gentle edge proportional trim (<60% black) */
+#define ROBOT_SHARP_OUTER_DUTY 40 /* outer wheel on steep bend (>=60% black) */
+#define ROBOT_SHARP_BOOST_MAX 5 /* extra outer % ramped over sustained bend */
 #define ROBOT_SHARP_INNER_DUTY 0 /* inner wheel 0% on steep bend for tight pivot */
 #define ROBOT_STEER_DIRECTION (-1) /* -1 reverses turn side to match M1/M2 & IR wiring */
 /* TEMPORARY bench override: accept any nonzero calibration contrast.

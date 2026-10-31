@@ -6,14 +6,16 @@
 #include "subsystem4/terrain.h"
 
 /* One bit per owner. A network/terrain measurement fault alone is noncritical.
- * Stop latches are separate: clearing live sensor status cannot clear a stop. */
+ * Sensor stops recover only through the controller's healthy-data dwell;
+ * motor/system/terrain stop latches still require reset. */
 enum {
     ROBOT_FAULT_NETWORK = 1u << 0,
     ROBOT_FAULT_MOTOR   = 1u << 1,
     ROBOT_FAULT_LINE    = 1u << 2,
     ROBOT_FAULT_TERRAIN = 1u << 3,
     ROBOT_FAULT_RANGE   = 1u << 4,
-    ROBOT_FAULT_SYSTEM  = 1u << 5
+    ROBOT_FAULT_SYSTEM  = 1u << 5,
+    ROBOT_SENSOR_FAULTS = ROBOT_FAULT_LINE | ROBOT_FAULT_RANGE
 };
 enum {
     ROBOT_INITIALISING, ROBOT_DISARMED, ROBOT_FOLLOWING,
@@ -55,6 +57,9 @@ typedef struct {
 
 typedef struct {
     uint32_t ready_since, lost_since;
+    uint32_t recovery_since, recovery_checked, recovery_range_timestamp;
+    uint8_t recovery_samples;
+    bool recovery_pending;
     int16_t last_error;
     uint8_t turn_ticks;
     bool ready_pending, lost_pending, started, obstacle;

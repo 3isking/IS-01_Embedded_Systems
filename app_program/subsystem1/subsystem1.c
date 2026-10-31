@@ -32,6 +32,9 @@ static void nav_status_task(INT stacd, void *exinf)
     };
     static const char *const lines[] = {"INIT", "FOUND", "LOST", "BOTH_BLACK", "FAULT"};
     static const char *const ranges[] = {"INIT", "CLEAR", "BLOCKED", "FAULT"};
+#if !ROBOT_ULTRASONIC_STOP_ENABLE
+    tm_printf((UB*)"WARNING: ultrasonic stopping DISABLED for testing; no obstacle protection\n");
+#endif
     for (;;) {
         RobotSnapshot s;
         ER er = robot_snapshot(&s);
@@ -41,16 +44,22 @@ static void nav_status_task(INT stacd, void *exinf)
             const char *line = s.line.state < sizeof(lines) / sizeof(lines[0]) ? lines[s.line.state] : "?";
             const char *range = s.range.state < sizeof(ranges) / sizeof(ranges[0]) ? ranges[s.range.state] : "?";
             const char *wait = "NONE";
+            if (s.mode == ROBOT_FAULT_STOP)
+                wait = (s.stop_latched & (UB)~ROBOT_SENSOR_FAULTS) ?
+                       "RESET_REQUIRED" : "SENSOR_RECOVERY";
             if (s.mode == ROBOT_INITIALISING) {
                 if (s.line.state == ROBOT_LINE_INIT) wait = "CAL_IR";
                 else if (s.line.state == ROBOT_LINE_AMBIGUOUS) wait = "BOTH_BLACK(air/black)";
                 else if (s.line.state != ROBOT_LINE_FOUND ||
                          now - s.line.timestamp_ms > ROBOT_LINE_MAX_AGE_MS) wait = "IR_NOT_READY";
-                else if (s.range.state == ROBOT_RANGE_INIT) wait = "US_INIT";
-                else if (s.range.state == ROBOT_RANGE_BLOCKED) wait = "US_BLOCKED";
-                else if (s.range.state != ROBOT_RANGE_CLEAR || s.range.error ||
-                         !s.range.distance_cm ||
-                         now - s.range.timestamp_ms > ROBOT_RANGE_MAX_AGE_MS) wait = "US_NOT_READY";
+                else if (ROBOT_ULTRASONIC_STOP_ENABLE &&
+                         s.range.state == ROBOT_RANGE_INIT) wait = "US_INIT";
+                else if (ROBOT_ULTRASONIC_STOP_ENABLE &&
+                         s.range.state == ROBOT_RANGE_BLOCKED) wait = "US_BLOCKED";
+                else if (ROBOT_ULTRASONIC_STOP_ENABLE &&
+                         (s.range.state != ROBOT_RANGE_CLEAR || s.range.error ||
+                          !s.range.distance_cm ||
+                          now - s.range.timestamp_ms > ROBOT_RANGE_MAX_AGE_MS)) wait = "US_NOT_READY";
                 else wait = "DWELL";
             }
             tm_printf((UB*)"NAV: drive=%u test=%u mode=%s wait=%s duty=%d/%d stop=%u [motor=%u line=%u range=%u system=%u] faults=%u\n",

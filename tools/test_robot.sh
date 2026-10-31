@@ -1,13 +1,24 @@
 #!/usr/bin/env bash
-# Host-only tests for integrated stop/start policy and line classification.
+# Host-only tests for stop/start policy, ultrasonic capture and line classification.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/robot-tests.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
+    -DROBOT_ULTRASONIC_STOP_ENABLE=1 \
     "$root/testing/integration/test_robot_control.c" \
     "$root/app_program/robot_control.c" -o "$work/test_robot"
 "$work/test_robot"
+for ultrasonic_stop in 0 1; do
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
+        -DROBOT_ULTRASONIC_STOP_ENABLE="$ultrasonic_stop" \
+        "$root/testing/integration/test_sensor_stop.c" \
+        "$root/app_program/robot_control.c" -o "$work/test_sensor_stop"
+    "$work/test_sensor_stop"
+done
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror \
+    "$root/testing/subsystem5/test_echo_capture.c" -o "$work/test_echo"
+"$work/test_echo"
 
 # tm_sprintf has no length limit: prove the worst-case status JSON fits.
 python3 - "$root" <<'PY'

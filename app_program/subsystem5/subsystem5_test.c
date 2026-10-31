@@ -84,6 +84,7 @@ EXPORT void subsystem5_test(void)
 	TEST_CHECK("S5-U04",
 		   s5_dist_code(US_ERR_NO_RISE, 0)  == S5_DIST_BAD  &&
 		   s5_dist_code(US_ERR_BUSY, 0)     == S5_DIST_BAD  &&
+		   s5_dist_code(US_ERR_GLITCH, 0)   == S5_DIST_BAD  &&
 		   s5_dist_code(US_ERR_NO_FALL, 0)  == S5_DIST_NONE &&
 		   s5_dist_code(US_OK, 0)           == 1            &&
 		   s5_dist_code(US_OK, 234)         == 23           &&
@@ -131,7 +132,8 @@ EXPORT void subsystem5_test(void)
 		   s5_err_code(US_OK)          == S5_ERR_NONE      &&
 		   s5_err_code(US_ERR_NO_RISE) == S5_ERR_NO_ECHO    &&
 		   s5_err_code(US_ERR_BUSY)    == S5_ERR_STUCK_HIGH &&
-		   s5_err_code(US_ERR_NO_FALL) == S5_ERR_OUT_OF_RANGE,
+		   s5_err_code(US_ERR_NO_FALL) == S5_ERR_OUT_OF_RANGE &&
+		   s5_err_code(US_ERR_GLITCH)  == S5_ERR_GLITCH,
 		   "driver errors map to S5_ERR reasons");
 
 	/* S5-U11: timing bounds (A15) */
