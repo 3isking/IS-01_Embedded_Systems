@@ -1,9 +1,10 @@
-/* Terrain owns I2C1 only; it consumes measured odometry and publishes status.
- * It never starts fake travel or commands PWM. See integration guide for the
- * missing encoder dependency and the LSM303D versus LSM303DLHC hardware gate. */
+/* Terrain owns I2C1 only; it estimates front-ball height from peak body tilt.
+ * It never starts fake travel or commands PWM. See terrain_config.h for the
+ * 1 cm reference tilt; ID-gated D/DLHC-compatible detection has bus diagnostics. */
 #include "../robot_state.h"
 #include "drv_lsm303d.h"
 #include "terrain_io.h"
+#include "terrain_config.h"
 
 #define S4_PRI_TERRAIN 18
 #define S4_SAMPLE_MS 20
@@ -18,7 +19,7 @@ static void terrain_task(INT stacd, void *exinf)
     for (;;) {
         UW start = robot_now_ms();
         TerrainAccel accel = {0};
-        MotorTelemetry motor = {0};
+
         if (!sensor_ready && start - sensor_since >= 1000) {
             sensor_ready = lsm303d_init();
             sensor_since = robot_now_ms();
@@ -29,8 +30,12 @@ static void terrain_task(INT stacd, void *exinf)
             sensor_since = robot_now_ms();
         }
         UW now = robot_now_ms();
-        if (!buddy2_read_telemetry(now, &motor)) motor.valid = false;
-        terrain_update(&terrain, &accel, &motor, now);
+#if TERRAIN_RAW_DEBUG
+        terrain_read_raw(&terrain.output, &accel, now);
+#else
+        terrain_update(&terrain, &accel, now);
+#endif
+        lsm303d_get_diagnostics(&terrain.output.sensor);
         terrain_write_telemetry(&terrain.output);
         robot_wait_period(start, S4_SAMPLE_MS, FALSE);
     }

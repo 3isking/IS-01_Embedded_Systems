@@ -28,7 +28,7 @@ The stop/recovery descriptions below apply with that switch enabled.
 | FR1 autonomous, no remote navigation | ✅ MQTT is publish-only (subscription removed). No input changes motion. |
 | FR2 line following | ✅ ADC targets 2 ms (GP26/27 steering, GP28 barcode), motor/P-steering control at 10 ms. Slow profile: 12% cruise, 24–26% sharp outer. **Speed is duty %, not cm/s** (no encoders). |
 | FR3/FR4 barcode + turns | ⚠️ GP28 forward Code 39 reader + buffered serial diagnostics implemented; barcode-directed turns/finish remain unimplemented. See [barcode debugging](BARCODE_DEBUG.md). |
-| FR5/FR6 hump detect/height | ⚠️ Terrain task runs and publishes, but height stays **invalid** until encoder odometry exists. |
+| FR5/FR6 hump detect/height | ⚠️ IMU-only front-ball rise/return: no motor commands/status, encoder, speed or distance inputs. Preset rest=1.90°, 10 mm=9.60°, 23 mm=16.34° with continuous calibrated interpolation. IMU debug off; one Serial `RAMP: detected; max height=...` result on each valid return to level. Short acceleration outliers yield flagged estimates; hard faults recover after 1 s healthy/level even while driving. Confirm heights after flashing. See [calibration](../app_program/subsystem4/README.md). |
 | FR7 obstacle ≥30 cm | ✅ HC-SR04 (currently configured GP0/GP1; wiring selection preserved), median filter, BLOCKED ≤30 cm → obstacle hold until fresh CLEAR. |
 | FR8–FR10 scan, bypass, reacquire | ⚠️ Servo scan exists; automatic obstacle scans are disabled pending stopped acknowledgement. Bypass/reacquisition are not implemented. |
 | FR11 telemetry ≥5 Hz | ✅ 200 ms status JSON + event queue (needs `NET=lwip MQTT=1`). |
@@ -73,9 +73,11 @@ terrain_task (18, any)   ─┘          ▲    stop flag + tk_wup_tsk ──┘
 
 1. **Board audit (A17):** open the GP28 battery-sense link; Echo through the
    10 k/15 k divider (measure ≤3.3 V); HC-SR04 on verified 5 V; common GND.
-2. **Accelerometer:** the driver checks `WHO_AM_I = 0x49` (LSM303D). The report
-   says GY-511/LSM303DLHC (accelerometer at 0x19) — if that is the real part
-   the terrain task stays invalid; a DLHC driver is required.
+2. **Accelerometer:** I2C1 SDA=GP2, SCL=GP3. The driver checks `WHO_AM_I = 0x49`
+   at 0x1d/0x1e (LSM303D), or 0x33 at 0x19/0x18 (DLHC/LIS3DH-compatible).
+   The report's GY-511/LSM303DLHC uses **0x19 for acceleration**, not its 0x1e
+   magnetometer. Raw debug prints probe results/errors and idle pin levels;
+   unknown identities are not programmed. See [IMU troubleshooting](../app_program/subsystem4/README.md).
 3. Build `Pico: Build` (Ctrl+Shift+B), flash, open USB serial 115200.
 4. Follow the `LINE:` prompts. Put all three sensors over WHITE and press the
    **GP20** button; then over BLACK and press it again. Each measurement
@@ -108,7 +110,7 @@ Topic `robot/IS01/telemetry` (5 Hz):
 | `range` | `cm` (0 bad, 511 none), `st` 0 init/1 clear/2 blocked/3 fault, `age` |
 | `duty` | commanded left/right % (not measured speed) |
 | `odo` | `valid` is 0 until encoders exist |
-| `hump` | terrain state, flags, pitch (0.01°), height/peak/max mm |
+| `hump` | terrain state, flags (1=height valid, 2=simulated, 4=done, 8=tilt valid, 16=motion-skipped estimate), pitch (0.01°), height/peak/max mm; optional `TERRAIN_SERIAL_DEBUG=1` prints retained peak tilt (off by default) |
 | `ctl` | max motor-loop gap ms, missed deadlines (A2/A6 evidence) |
 
 Events on `robot/IS01/event` (mode changes). The heartbeat topic is kept.

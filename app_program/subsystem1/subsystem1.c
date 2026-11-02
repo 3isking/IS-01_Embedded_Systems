@@ -2,6 +2,10 @@
 #include "telemetry.h"
 #include "../robot_state.h"
 #include "../robot_config.h"
+#include "../subsystem4/terrain_config.h"
+#if TERRAIN_SERIAL_DEBUG
+#include "../subsystem4/drv_lsm303d.h"
+#endif
 #if TM_WIFI_CYW43
 #include "cyw43_utk.h"
 #endif
@@ -44,12 +48,25 @@ static void nav_status_task(INT stacd, void *exinf)
 #if !ROBOT_ULTRASONIC_STOP_ENABLE
     tm_printf((UB*)"WARNING: ultrasonic stopping DISABLED for testing; no obstacle protection\n");
 #endif
+    tm_printf((UB*)"RAMP: firmware imu-only-status-v1; unavailable diagnostics every %u ms\n",
+              (UINT)TERRAIN_UNAVAILABLE_REPORT_MS);
+#if TERRAIN_SERIAL_DEBUG && TERRAIN_RAW_DEBUG
+    tm_printf((UB*)"IMU RAW: calibration BYPASSED; unzeroed/unfiltered values, independent of motor status.\n");
+    tm_printf((UB*)"IMU RAW: cdeg=0.01 deg; mg=0.001 g. Send several lines at REST, then front ball on 1 cm ramp (rear wheels on floor).\n");
+#elif TERRAIN_SERIAL_DEBUG
+    tm_printf((UB*)"IMU: cdeg=0.01 deg; preset_baseline=%u rest=%d cdeg.\n",
+              (UINT)TERRAIN_USE_PRESET_BASELINE, (INT)TERRAIN_REST_PITCH_CDEG);
+    tm_printf((UB*)"IMU: relative references 10 mm=%u cdeg, %u mm=%u cdeg.\n",
+              (UINT)TERRAIN_CALIBRATION_TILT_CDEG, (UINT)TERRAIN_SECOND_HEIGHT_MM,
+              (UINT)TERRAIN_SECOND_CALIBRATION_TILT_CDEG);
+#endif
     UW last_nav = robot_now_ms() - 1000u;
     for (;;) {
+        telem_ramp_drain(); // One concise result per ramp; verbose IMU stays off.
 #if ROBOT_BARCODE_DEBUG
         telem_barcode_debug_drain();
 #endif
-        /* Drain barcode records at 100 ms; keep existing NAV output at 1 Hz. */
+        /* Drain queued results at 100 ms; keep existing NAV output at 1 Hz. */
         if (robot_now_ms() - last_nav < 1000u) {
             tk_dly_tsk(100);
             continue;
@@ -59,6 +76,37 @@ static void nav_status_task(INT stacd, void *exinf)
         ER er = robot_snapshot(&s);
         if (er == E_OK) {
             UW now = robot_now_ms();
+#if TERRAIN_SERIAL_DEBUG && TERRAIN_RAW_DEBUG
+            const ImuDiagnostics *imu = &s.terrain.sensor;
+            tm_printf((UB*)"IMU BUS: sensor=%s addr=0x%02x SDA=%u SCL=%u error=%s abort=0x%08x attempts=%u\n",
+                      lsm303d_kind_name(imu->kind), (UINT)imu->address,
+                      (UINT)(imu->pins & 1u), (UINT)((imu->pins >> 1) & 1u),
+                      lsm303d_error_name(imu->error), (UINT)imu->abort_source,
+                      (UINT)imu->attempts);
+            tm_printf((UB*)"IMU PROBE: 1e=%02x/%s 1d=%02x/%s 19=%02x/%s 18=%02x/%s (WHO_AM_I/result)\n",
+                      (UINT)imu->probe_id[0], lsm303d_error_name(imu->probe_error[0]),
+                      (UINT)imu->probe_id[1], lsm303d_error_name(imu->probe_error[1]),
+                      (UINT)imu->probe_id[2], lsm303d_error_name(imu->probe_error[2]),
+                      (UINT)imu->probe_id[3], lsm303d_error_name(imu->probe_error[3]));
+            if (s.terrain.state == TERRAIN_RAW && s.terrain.raw_valid) {
+                tm_printf((UB*)"IMU RAW: pitch_cdeg=%d ax_mg=%d ay_mg=%d az_mg=%d norm_mg=%u faults=%u age=%u ms\n",
+                          (INT)s.terrain.raw_pitch_cdeg, (INT)s.terrain.accel_mg[0],
+                          (INT)s.terrain.accel_mg[1], (INT)s.terrain.accel_mg[2],
+                          (UINT)s.terrain.norm_mg, (UINT)s.terrain.faults,
+                          (UINT)(now - s.terrain.timestamp_ms));
+            } else {
+                tm_printf((UB*)"IMU RAW: NO_DATA faults=%u age=%u ms; see IMU BUS/PROBE above (I2C1 SDA=GP2 SCL=GP3).\n",
+                          (UINT)s.terrain.faults, (UINT)(now - s.terrain.timestamp_ms));
+            }
+#elif TERRAIN_SERIAL_DEBUG
+            tm_printf((UB*)"IMU: state=%s tilt_cdeg=%d peak_tilt_cdeg=%u tilt_ok=%u height=%u mm peak=%u mm height_ok=%u faults=%u age=%u ms\n",
+                      terrain_state_name(s.terrain.state), (INT)s.terrain.pitch_cdeg,
+                      (UINT)s.terrain.peak_tilt_cdeg,
+                      (UINT)!!(s.terrain.flags & TERRAIN_TILT_VALID),
+                      (UINT)s.terrain.height_mm, (UINT)s.terrain.peak_mm,
+                      (UINT)!!(s.terrain.flags & TERRAIN_VALID), (UINT)s.terrain.faults,
+                      (UINT)(now - s.terrain.timestamp_ms));
+#endif
             const char *mode = s.mode < sizeof(modes) / sizeof(modes[0]) ? modes[s.mode] : "?";
             const char *line = s.line.state < sizeof(lines) / sizeof(lines[0]) ? lines[s.line.state] : "?";
             const char *range = s.range.state < sizeof(ranges) / sizeof(ranges[0]) ? ranges[s.range.state] : "?";
@@ -113,11 +161,7 @@ static void nav_status_task(INT stacd, void *exinf)
         } else {
             tm_printf((UB*)"NAV: snapshot unavailable (%d); retrying next second\n", (INT)er);
         }
-#if ROBOT_BARCODE_DEBUG
         tk_dly_tsk(100);
-#else
-        tk_dly_tsk(1000);
-#endif
     }
 }
 

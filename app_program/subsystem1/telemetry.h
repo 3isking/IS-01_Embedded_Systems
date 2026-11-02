@@ -14,4 +14,13 @@ IMPORT ER telemetry_init(void);
 IMPORT void telem_log(UB src, UB evt, H value);
 IMPORT void telem_barcode_debug(const BarcodeDebug *record);
 IMPORT void telem_barcode_debug_drain(void); /* low-priority task only */
+/* Ramp results and low-rate health notices have a dedicated bounded queue,
+ * independent of MQTT/debug flags.
+ * Producer never blocks; console formatting runs only in the status task. */
+IMPORT void telem_ramp_complete(UB peak_mm, UB estimated);
+IMPORT void telem_ramp_fault(UB faults, UH norm_mg, UH gap_ms, UB i2c_error);
+IMPORT void telem_ramp_recovered(void);
+IMPORT void telem_ramp_unavailable(UB state, UB faults, H pitch_cdeg, H baseline_cdeg,
+                                   UH norm_mg, UH recovery_ms, UB raw_valid, UB i2c_error);
+IMPORT void telem_ramp_drain(void); /* low-priority task only */
 #endif
