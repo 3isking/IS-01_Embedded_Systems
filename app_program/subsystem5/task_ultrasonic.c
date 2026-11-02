@@ -51,6 +51,7 @@ IMPORT void	s5_beep(INT n);
 #include "drv_servo.h"
 LOCAL S5_SCAN	scan_buf;		/* static: keeps 230 bytes off the stack */
 LOCAL BOOL	servo_ok;
+LOCAL UW obstacle_scan_count;
 
 LOCAL void do_scan(const char *why)
 {
@@ -102,6 +103,15 @@ LOCAL void do_scan(const char *why)
 			}
 			scan_buf.valid = 0; /* no usable geometry to report */
 		}
+	}
+	++obstacle_scan_count;
+	if (scan_buf.valid) {
+		tm_printf((UB*)"WIDTH: obstacle #%u estimated width=%u cm, distance=%u cm, scan=%u ms\n",
+			  obstacle_scan_count, (UINT)scan_buf.width_cm,
+			  (UINT)scan_buf.closest_cm, scan_buf.duration_ms);
+	} else {
+		tm_printf((UB*)"WIDTH: obstacle #%u unavailable -- incomplete edges or invalid readings\n",
+			  obstacle_scan_count);
 	}
 	scan_print(&scan_buf);
 	s5_publish_scan(&scan_buf);
