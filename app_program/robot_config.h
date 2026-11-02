@@ -60,7 +60,8 @@
  * Keep at least 1 to prevent division by zero in robot_line_classify(). */
 #define ROBOT_MIN_IR_CONTRAST 1
 /* No tested hump limit yet. Zero disables this optional measurement-based stop.
- * Hump height remains invalid until real encoder odometry is implemented. */
+ * Hump calibration is stored in subsystem4/terrain_config.h (rest, 10/23 mm
+ * ramp references). Encoder travel is not used for height. */
 #define ROBOT_MAX_HUMP_MM 0
 
 /* Report section 2: Robo Pico wiring authority (NOT Maker Pi Pico bench wiring).
