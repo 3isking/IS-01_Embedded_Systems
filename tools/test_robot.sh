@@ -37,6 +37,23 @@ done
     "$root/app_program/robot_control.c" -o "$work/test_straight"
 "$work/test_straight"
 
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror \
+    "$root/testing/subsystem2/test_encoder_decode.c" -o "$work/test_encoder"
+"$work/test_encoder"
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror \
+    "$root/testing/subsystem2/test_encoder_integration.c" -o "$work/test_encoder_integration"
+"$work/test_encoder_integration"
+
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror \
+    "$root/testing/subsystem2/test_motion_test.c" \
+    "$root/app_program/subsystem2/motion_test.c" -o "$work/test_motion"
+"$work/test_motion"
+
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror \
+    "$root/testing/subsystem2/test_encoder_motor_control.c" \
+    "$root/app_program/subsystem2/encoder_motor_control.c" -o "$work/test_encoder_motor"
+"$work/test_encoder_motor"
+
 # tm_sprintf has no length limit: prove the worst-case status JSON fits.
 python3 - "$root" <<'PY'
 import re, sys

@@ -13,6 +13,12 @@
 #ifndef ROBOT_STRAIGHT_TEST
 #define ROBOT_STRAIGHT_TEST 0
 #endif
+/* Temporary hand-rotation encoder calibration: no motor or sensor tasks.
+ * Reset the board to zero counts. Set 0 to restore normal operation. */
+#define ROBOT_ENCODER_CALIBRATION 0
+/* Optional one-shot GP20-armed validation. 0 restores line following with
+ * encoder feedback; distance/angle and feedback tuning live in motor_config.h. */
+#define ROBOT_MOTION_TEST 0
 #define ROBOT_DRIVE_ENABLE 1
 /* TEMPORARY TEST BYPASS: 0 logs range but disables ALL ultrasonic motion
  * inhibits (startup, obstacle, stale data and faults). Restore 1 to protect

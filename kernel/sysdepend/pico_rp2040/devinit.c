@@ -102,7 +102,7 @@ EXPORT ER knl_start_device( void )
 	(void)tm_usb_console_start();
 #endif
 
-#if TM_WIFI_CYW43 && !ROBOT_ULTRASONIC_DEBUG_ONLY && !ROBOT_STRAIGHT_TEST
+#if TM_WIFI_CYW43 && !ROBOT_ULTRASONIC_DEBUG_ONLY && !ROBOT_STRAIGHT_TEST && !ROBOT_ENCODER_CALIBRATION && !ROBOT_MOTION_TEST
 	/* CYW43 state, PIO/DMA and radio pins are owned by a processor-1
 	 * (physical core-0) service task. */
 	(void)cyw43_utk_start();

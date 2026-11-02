@@ -5,6 +5,44 @@
 #define RIGHT_MOTOR_A 10
 #define RIGHT_MOTOR_B 11
 
+/* Measured chassis geometry for encoder odometry / differential-drive turns.
+ * Track width is the distance between wheel centre lines, not outer edges.
+ * Encoder calibration: 10 wheel revolutions measured 29000 x4 counts on
+ * each wheel, with no invalid transitions. Signs below normalise forward. */
+#define LEFT_ENCODER_A 4u
+#define LEFT_ENCODER_B 5u
+#define RIGHT_ENCODER_A 16u
+#define RIGHT_ENCODER_B 17u
+#define MOTOR_WHEEL_DIAMETER_MM 63u
+#define MOTOR_TRACK_WIDTH_MM 100u
+#define LEFT_ENCODER_COUNTS_PER_REV 2900u
+#define RIGHT_ENCODER_COUNTS_PER_REV 2900u
+#define LEFT_ENCODER_FORWARD_SIGN 1
+#define RIGHT_ENCODER_FORWARD_SIGN (-1)
+
+/* Encoder motor feedback tuning. Geometry/counts above are the calibration
+ * authority; leave these enabled for normal driving. Trim is PWM percentage
+ * points, NOT a measured speed setting. */
+#define MOTOR_ENCODER_SYNC_ENABLE 1
+#define MOTOR_ENCODER_SYNC_WINDOW_MS 100u
+#define MOTOR_ENCODER_SYNC_MAX_TRIM 4 /* extra duty on the slower wheel */
+#define MOTOR_ENCODER_SYNC_GAIN_NUM 1 /* PWM points per mm of window error */
+#define MOTOR_ENCODER_SYNC_GAIN_DEN 2
+#define MOTOR_ENCODER_STALL_MS 1000u
+#define MOTOR_ENCODER_PROGRESS_COUNTS 2
+#define MOTOR_ENCODER_WRONG_DIRECTION_COUNTS 8
+
+/* Powered validation / future distance-and-angle manoeuvre tuning.
+ * 1000 = nominal geometry. Adjust distance or turn scale independently after
+ * floor measurements, without changing decoder resolution or pin mapping. */
+#define MOTOR_DISTANCE_SCALE_PERMILLE 1000u
+#define MOTOR_TURN_SCALE_PERMILLE 1000u
+#define MOTOR_TEST_FORWARD_MM 100u
+#define MOTOR_TEST_TURN_MDEG 90000u
+#define MOTOR_TEST_DUTY 16
+#define MOTOR_TEST_TIMEOUT_MS 8000u
+#define MOTOR_TEST_SETTLE_MS 1000u
+
 // +1: A PWM/B LOW is vehicle-forward; -1 reverses that mapping.
 // Right motor is mirror-mounted opposite left motor, so +1/+1 spun in place.
 #define LEFT_FORWARD_POLARITY 1

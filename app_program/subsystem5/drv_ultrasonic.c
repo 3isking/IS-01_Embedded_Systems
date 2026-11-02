@@ -31,6 +31,8 @@
 
 #include "subsystem5.h"
 #include "drv_ultrasonic.h"
+#include "../gpio_irq.h"
+#include "../subsystem2/drv_encoder.h"
 
 #if TM_CONSOLE_UART && (S5_US_TRIG_PIN <= 1 || S5_US_ECHO_PIN <= 1)
 #error "Ultrasonic on Grove 1 (GP0/GP1) clashes with CRASH_REPORT=1 / CONSOLE=uart. Build without it, or move the sensor."
@@ -128,7 +130,6 @@ LOCAL void echo_isr(UINT intno)
 LOCAL ER echo_irq_init(void)
 {
 	T_CFLG	cflg = {0};
-	T_DINT	dint = {0};
 	ER	er;
 	UW	core = in_w(SIO_CPUID_ADDR);	/* 0 or 1: the core running us */
 
@@ -141,9 +142,7 @@ LOCAL ER echo_irq_init(void)
 		flg_eecho = er;
 	}
 
-	dint.intatr = TA_HLNG;
-	dint.inthdr = (FP)echo_isr;
-	er = tk_def_int(INTNO_IO_BANK0, &dint);
+	er = app_gpio_irq_register(echo_isr);
 	if (er < E_OK) {
 		return er;
 	}
@@ -193,10 +192,12 @@ EXPORT ER us_init(void)
 	}
 #if S5_ECHO_IRQ
 	if (!irq_ready) {
-		return echo_irq_init();
+		ER er = echo_irq_init();
+		if (er < E_OK) return er;
 	}
 #endif
-	return E_OK;
+	/* Same core/serialised startup, shared handler: do not replace Echo ISR. */
+	return encoder_init();
 }
 
 LOCAL void send_trigger(void)

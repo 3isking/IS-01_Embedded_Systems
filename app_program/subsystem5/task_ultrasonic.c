@@ -470,7 +470,7 @@ EXPORT void us_task(INT stacd, void *exinf)
 				s5_beep(2);
 			}
 			state = new_state;
-#if S5_USE_SCAN && S5_SCAN_ON_BLOCK
+#if S5_USE_SCAN && S5_SCAN_ON_BLOCK && !ROBOT_MOTION_TEST
 			if (state == S5_ST_BLOCKED) {
 				/* flg_obstacle stays BLOCKED during the scan (safe) */
 				do_scan("obstacle");

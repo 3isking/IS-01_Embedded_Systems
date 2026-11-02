@@ -53,8 +53,8 @@ fixed.
 | GP1 | | (taken whenever the team builds with `CRASH_REPORT=1`) |
 | GP2 | S4 | LSM303D SDA, I2C1 |
 | GP3 | S4 | LSM303D SCL, I2C1 |
-| GP4 | S2 | *reserved:* left encoder A (not implemented) |
-| GP5 | S2 | *reserved:* left encoder B (not implemented) |
+| GP4 | S2 | left encoder A — x4 capture, shared core-0 GPIO IRQ |
+| GP5 | S2 | left encoder B — x4 capture, shared core-0 GPIO IRQ |
 | GP6 | S5 | HC-SR04 Trig |
 | GP7 | S5 | HC-SR04 Echo — **via 10k/15k divider, never 5 V direct** |
 | GP8 | S2 | left motor M1A (PWM 4A) |
@@ -65,8 +65,8 @@ fixed.
 | GP13 | | |
 | GP14 | | |
 | GP15 | S5 | *reserved:* SG90 servo (PWM 7B, not implemented) |
-| GP16 | S2 | *reserved:* right encoder A (not implemented) |
-| GP17 | S2 | *reserved:* right encoder B (not implemented) |
+| GP16 | S2 | right encoder A — x4 capture, shared core-0 GPIO IRQ |
+| GP17 | S2 | right encoder B — x4 capture, shared core-0 GPIO IRQ |
 | GP18 | | |
 | GP19 | S4 | *reserved:* IMU INT1/DRDY — leave unconnected |
 | GP20 | S3 | onboard user button: line calibration (WHITE, then BLACK) |

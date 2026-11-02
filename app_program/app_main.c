@@ -6,6 +6,8 @@
 #include "robot_state.h"
 #include "robot_config.h"
 
+IMPORT void encoder_calibration_task(INT stacd, void *exinf);
+
 EXPORT ID app_start_task(FP entry, PRI pri, UW prc, const char *name)
 {
     T_CTSK task = {0};
@@ -32,7 +34,7 @@ EXPORT ID app_start_task(FP entry, PRI pri, UW prc, const char *name)
 static void startup_failed(const char *what, ER er)
 {
     robot_request_stop(ROBOT_FAULT_SYSTEM);
-#if ROBOT_ULTRASONIC_DEBUG_ONLY || ROBOT_STRAIGHT_TEST
+#if ROBOT_ULTRASONIC_DEBUG_ONLY || ROBOT_STRAIGHT_TEST || ROBOT_MOTION_TEST
     tm_printf((UB*)"ultrasonic: startup failed at %s (%d); motors inhibited.\n", what, er);
 #else
     tm_printf((UB*)"ROBOT: startup failed at %s (%d). Reset required; motion inhibited.\n", what, er);
@@ -47,20 +49,28 @@ EXPORT INT usermain(void)
         gpio_set_val(pin, 0);
         gpio_set_pin(pin, GPIO_MODE_OUT);
     }
-#if ROBOT_ULTRASONIC_DEBUG_ONLY || ROBOT_STRAIGHT_TEST
+#if ROBOT_ENCODER_CALIBRATION
+    /* Dedicated GPIO IRQ owner; ultrasonic is deliberately not started.
+     * Motor pins stay SIO LOW and the motor driver is never initialized. */
+    ID tid = app_start_task((FP)encoder_calibration_task, 10, TP_PRC1,
+                           "encoder_calibration");
+    if (tid < E_OK) {
+        tm_printf((UB*)"ENCODER: calibration task failed (%d); motors disabled\n", tid);
+    }
+#elif ROBOT_ULTRASONIC_DEBUG_ONLY || ROBOT_STRAIGHT_TEST || ROBOT_MOTION_TEST
     /* No telemetry, IR calibration, barcode or terrain tasks.
      * Stationary debug keeps motor pins LOW; straight test starts the owner. */
     ER er = robot_state_init();
     if (er < E_OK) startup_failed("RobotState", er);
     er = subsystem5_init();
     if (er < E_OK) startup_failed("range init", er);
-#if ROBOT_STRAIGHT_TEST && !ROBOT_ULTRASONIC_DEBUG_ONLY
+#if (ROBOT_STRAIGHT_TEST || ROBOT_MOTION_TEST) && !ROBOT_ULTRASONIC_DEBUG_ONLY
     er = subsystem2_init();
     if (er < E_OK) startup_failed("motor init", er);
 #endif
     er = subsystem5_start();
     if (er < E_OK) startup_failed("range start", er);
-#if ROBOT_STRAIGHT_TEST && !ROBOT_ULTRASONIC_DEBUG_ONLY
+#if (ROBOT_STRAIGHT_TEST || ROBOT_MOTION_TEST) && !ROBOT_ULTRASONIC_DEBUG_ONLY
     er = subsystem2_start();
     if (er < E_OK) startup_failed("motor start", er);
 #endif
