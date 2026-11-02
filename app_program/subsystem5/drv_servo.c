@@ -24,6 +24,8 @@
 #include "drv_servo.h"
 
 #define SERVO_SLICE	((S5_SERVO_PIN >> 1) & 7)
+_Static_assert(SERVO_SLICE != 4 && SERVO_SLICE != 5,
+               "Scan servo must not share motor PWM slices (GP8..GP11)");
 #define SERVO_DIV_INT	125				/* 125 MHz -> 1 MHz */
 #define SERVO_WRAP	(20000 - 1)			/* 20 ms period */
 #define PWM_DIV_REG(s)	(PWM_BASE + PWM_CHx_DIV + (s) * 0x14)
@@ -58,7 +60,7 @@ EXPORT ER servo_init(void)
 	ER er;
 
 	if ((in_w(RESETS_RESET) & RESETS_RESET_PWM) != 0) {
-		clr_w(RESETS_RESET, RESETS_RESET_PWM);
+		out_w(RESETS_RESET + 0x3000u, RESETS_RESET_PWM); /* atomic release */
 		while ((in_w(RESETS_RESET_DONE) & RESETS_RESET_PWM) == 0) {
 			/* wait until the PWM block is out of reset */
 		}

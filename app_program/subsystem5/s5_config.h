@@ -43,11 +43,11 @@
 #define S5_BEEP			0	/* 1 beep BLOCKED, 2 beeps CLEAR (beep.c).
 					   0 = integrated robot: the report
 					   baseline has no buzzer             */
-#define S5_USE_SCAN		0	/* TEMP test: servo signal held LOW;
-					   no PWM or scan while testing drive */
+#define S5_USE_SCAN		1	/* servo width scan while motors held stopped */
 #define S5_SCAN_STARTUP		0	/* no power-up sweep during drive test */
-#define S5_SCAN_ON_BLOCK	0	/* robot needs Motor Control's
-					   "stopped" ack first                */
+#define S5_SCAN_ON_BLOCK	1	/* waits for motor zero-duty acknowledgement */
+#define S5_SCAN_STOP_TIMEOUT_MS 500u
+#define S5_SCAN_STOP_SETTLE_MS 200u /* allow coast-down; not encoder confirmation */
 #define S5_ECHO_IRQ		1	/* 1 = Echo by interrupt, 0 = polling  */
 
 /* =====================================================================
@@ -87,8 +87,8 @@
 #define S5_SERVO_US_CENTER	1500	/* not straight ahead at 0? tune this  */
 #define S5_SERVO_US_PER_DEG	11	/* +30 deg not 30 deg? tune this       */
 #define S5_SERVO_REVERSED	0	/* sweeps RIGHT first? set to 1        */
-#define S5_SERVO_DEG_MIN	(-15)	/* scan limits, left = negative        */
-#define S5_SERVO_DEG_MAX	15
+#define S5_SERVO_DEG_MIN	(-60)	/* scan limits, left = negative        */
+#define S5_SERVO_DEG_MAX	60
 #define S5_SERVO_SETTLE_MS	150	/* wait per 10 deg move (measure: S5-M11) */
 #define S5_SERVO_FIRST_MS	500	/* longest wait (big moves)            */
 #define S5_SERVO_US_MIN		700	/* hard pulse limits: protect the servo */

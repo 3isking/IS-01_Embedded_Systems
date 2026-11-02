@@ -10,6 +10,11 @@
 #define LEFT_FORWARD_POLARITY 1
 #define RIGHT_FORWARD_POLARITY -1
 
+/* Open-loop wheel balancing: scale PWM magnitude, never add to zero.
+ * 1.10 gives the slower right wheel 10% more duty (16% -> 17.6%).
+ * Applies to forward/reverse and steering; output is capped at MAX_DUTY_PERCENT. */
+#define RIGHT_MOTOR_DUTY_GAIN 1.10f
+
 #define PWM_WRAP 12499u
 #define PWM_FREQUENCY_HZ 100.0f
 #define MAX_DUTY_PERCENT 100.0f

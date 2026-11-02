@@ -32,7 +32,11 @@ EXPORT ID app_start_task(FP entry, PRI pri, UW prc, const char *name)
 static void startup_failed(const char *what, ER er)
 {
     robot_request_stop(ROBOT_FAULT_SYSTEM);
+#if ROBOT_ULTRASONIC_DEBUG_ONLY || ROBOT_STRAIGHT_TEST
+    tm_printf((UB*)"ultrasonic: startup failed at %s (%d); motors inhibited.\n", what, er);
+#else
     tm_printf((UB*)"ROBOT: startup failed at %s (%d). Reset required; motion inhibited.\n", what, er);
+#endif
     for (;;) tk_slp_tsk(TMO_FEVR);
 }
 
@@ -43,6 +47,24 @@ EXPORT INT usermain(void)
         gpio_set_val(pin, 0);
         gpio_set_pin(pin, GPIO_MODE_OUT);
     }
+#if ROBOT_ULTRASONIC_DEBUG_ONLY || ROBOT_STRAIGHT_TEST
+    /* No telemetry, IR calibration, barcode or terrain tasks.
+     * Stationary debug keeps motor pins LOW; straight test starts the owner. */
+    ER er = robot_state_init();
+    if (er < E_OK) startup_failed("RobotState", er);
+    er = subsystem5_init();
+    if (er < E_OK) startup_failed("range init", er);
+#if ROBOT_STRAIGHT_TEST && !ROBOT_ULTRASONIC_DEBUG_ONLY
+    er = subsystem2_init();
+    if (er < E_OK) startup_failed("motor init", er);
+#endif
+    er = subsystem5_start();
+    if (er < E_OK) startup_failed("range start", er);
+#if ROBOT_STRAIGHT_TEST && !ROBOT_ULTRASONIC_DEBUG_ONLY
+    er = subsystem2_start();
+    if (er < E_OK) startup_failed("motor start", er);
+#endif
+#else
     tm_printf((UB*)"\nROBOT integration: drive=%u test=%u, Robo Pico pin map.\n",
               (UINT)(ROBOT_DRIVE_ENABLE && !APP_TEST), (UINT)APP_TEST);
     ER er = robot_state_init();
@@ -71,6 +93,7 @@ EXPORT INT usermain(void)
     subsystem4_test();
     subsystem5_test();
 #endif
+#endif /* ROBOT_ULTRASONIC_DEBUG_ONLY */
     for (;;) tk_slp_tsk(TMO_FEVR);
     return 0;
 }

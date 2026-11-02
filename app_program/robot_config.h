@@ -5,12 +5,23 @@
  * TEST=1 always inhibits motor output, regardless of this setting.
  * Enabling drive arms automatically after calibration + healthy startup dwell;
  * a local power/reset starts a new run. There is no remote navigation input. */
+/* Temporary stationary HC-SR04 debug session. Only subsystem 5 is started.
+ * Set this to 0 to restore integrated startup; drive stays separately inhibited. */
+#define ROBOT_ULTRASONIC_DEBUG_ONLY 0
+/* Temporary no-line test: motor + ultrasonic only, equal forward duty.
+ * Set 0 to restore line-following. Ultrasonic protection must remain enabled. */
+#ifndef ROBOT_STRAIGHT_TEST
+#define ROBOT_STRAIGHT_TEST 0
+#endif
 #define ROBOT_DRIVE_ENABLE 1
 /* TEMPORARY TEST BYPASS: 0 logs range but disables ALL ultrasonic motion
  * inhibits (startup, obstacle, stale data and faults). Restore 1 to protect
  * against obstacles. Other sensor/motor/system protections stay enabled. */
 #ifndef ROBOT_ULTRASONIC_STOP_ENABLE
-#define ROBOT_ULTRASONIC_STOP_ENABLE 0
+#define ROBOT_ULTRASONIC_STOP_ENABLE 1
+#endif
+#if ROBOT_STRAIGHT_TEST && !ROBOT_ULTRASONIC_STOP_ENABLE
+#error "Straight test requires ultrasonic stop protection"
 #endif
 #define ROBOT_START_DWELL_MS 500u
 #define ROBOT_SENSOR_RECOVERY_MS 1000u /* continuous healthy line + clear range */
@@ -18,7 +29,7 @@
 #define ROBOT_MOTOR_PERIOD_MS 10u
 #define ROBOT_LINE_PERIOD_MS 2u /* nominal 500 Hz IR/barcode; motor loop stays 10 ms */
 #ifndef ROBOT_BARCODE_DEBUG
-#define ROBOT_BARCODE_DEBUG 1 /* buffered sensor, edge and decoder diagnostics */
+#define ROBOT_BARCODE_DEBUG 0 /* buffered sensor, edge and decoder diagnostics */
 #endif
 #define ROBOT_BARCODE_STATUS_MS 500u /* live raw/min/max even with no edges */
 /* GP28 ONLY: normalised 0=white, 1000=black. A smaller hysteresis band
@@ -30,9 +41,9 @@
 #define ROBOT_RANGE_MAX_AGE_MS 350u /* >= S5_FAULT_MS (300 ms) + loop margin */
 #define ROBOT_LINE_LOSS_MS 300u
 #define ROBOT_CONTROL_MAX_GAP_MS 30u
-/* Slow barcode-debug profile. PWM percent is NOT a measured speed.
- * Check that both motors still start reliably under load at this lower duty. */
-#define ROBOT_BASE_DUTY 12 /* percent; reduced again from 14 */
+/* Low-speed test profile. PWM percent is NOT a measured speed.
+ * Recheck obstacle stopping distance on hardware after increasing duty. */
+#define ROBOT_BASE_DUTY 16 /* percent; modest increase from 12 for straight testing */
 #define ROBOT_STEER_DUTY 12 /* proportional trim; reduced from 16 (<60% black) */
 #define ROBOT_SHARP_OUTER_DUTY 24 /* outer wheel on steep bend; reduced from 30 */
 #define ROBOT_SHARP_BOOST_MAX 2 /* sustained bend peaks at 26%, previously 33% */

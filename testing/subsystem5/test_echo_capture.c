@@ -141,7 +141,9 @@ static void check(enum Capture kind, ER expected)
 int main(void)
 {
     assert(S5_US_TRIG_PIN != S5_US_ECHO_PIN);
-    assert(S5_SCAN_ON_BLOCK == 0);
+    /* Scanning may be enabled: servo must not share a motor PWM slice. */
+    assert(!S5_USE_SCAN || (((S5_SERVO_PIN >> 1) & 7) != 4 &&
+                            ((S5_SERVO_PIN >> 1) & 7) != 5));
     assert(us_init() == E_OK);
     edge(ECHO_EDGES, 100); /* unarmed stray edges do not signal completion */
     assert(done == 0);

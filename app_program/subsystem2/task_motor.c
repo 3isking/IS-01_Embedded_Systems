@@ -26,7 +26,11 @@ void motor_task(INT stacd, void *exinf)
 
         RobotSnapshot snapshot;
         RobotDecision decision = {0, 0, ROBOT_FAULT_STOP, ROBOT_FAULT_SYSTEM};
-        if (robot_snapshot(&snapshot) == E_OK) {
+        if (robot_scan_active()) {
+            /* Pausing policy avoids treating the deliberately old forward
+             * range as a sensor failure during the multi-second servo sweep. */
+            decision = (RobotDecision){0, 0, ROBOT_OBSTACLE_HOLD, 0};
+        } else if (robot_snapshot(&snapshot) == E_OK) {
             decision = robot_control_step(&control, &snapshot, now,
                                            ROBOT_DRIVE_ENABLE && !APP_TEST);
         }
@@ -49,7 +53,7 @@ void motor_task(INT stacd, void *exinf)
             if (stop) {
                 motor_stop();
                 decision = (RobotDecision){0, 0, ROBOT_FAULT_STOP, stop};
-            } else if (robot_range_blocked()) {
+            } else if (robot_scan_active() || robot_range_blocked()) {
                 motor_stop();
                 decision = (RobotDecision){0, 0, ROBOT_OBSTACLE_HOLD, 0};
             } else if (!motor_run_for(decision.left_duty, decision.right_duty,

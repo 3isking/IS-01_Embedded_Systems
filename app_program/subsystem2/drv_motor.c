@@ -57,7 +57,13 @@ static bool timed_command;
 static uint64_t command_deadline_us;
 
 static void write_motor(UINT pin_a, int polarity, float duty) {
-    float electrical_duty = duty * polarity;
+    /* Multiplicative trim preserves stop and direction, including an inner
+     * wheel deliberately commanded to zero while steering. Telemetry reports
+     * nominal controller duty; this is the physical right-wheel correction. */
+    float gain = pin_a == RIGHT_MOTOR_A ? RIGHT_MOTOR_DUTY_GAIN : 1.0f;
+    float magnitude = fabsf(duty) * gain;
+    if (magnitude > MAX_DUTY_PERCENT) magnitude = MAX_DUTY_PERCENT;
+    float electrical_duty = (duty < 0.0f ? -magnitude : magnitude) * polarity;
     uint16_t level = (uint16_t)(fabsf(electrical_duty) *
                                (PWM_WRAP + 1.0f) / 100.0f);
     UINT slice = pwm_gpio_to_slice_num(pin_a);
@@ -93,7 +99,8 @@ static bool motor_init_locked(void) {
         gpio_set_val(pins[i], 0);
         gpio_set_pin(pins[i], GPIO_MODE_OUT);
     }
-    if (!isfinite(divider) || divider < 1.0f || divider >= 256.0f ||
+    if (!isfinite(RIGHT_MOTOR_DUTY_GAIN) || RIGHT_MOTOR_DUTY_GAIN <= 0.0f ||
+        !isfinite(divider) || divider < 1.0f || divider >= 256.0f ||
         (LEFT_FORWARD_POLARITY != 1 && LEFT_FORWARD_POLARITY != -1) ||
         (RIGHT_FORWARD_POLARITY != 1 && RIGHT_FORWARD_POLARITY != -1) ||
         !isfinite(MAX_DUTY_PERCENT) || MAX_DUTY_PERCENT <= 0.0f ||

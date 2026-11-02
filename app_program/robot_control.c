@@ -17,6 +17,17 @@ static RobotDecision stopped(uint8_t mode, uint8_t causes)
 RobotDecision robot_control_step(RobotControl *c, const RobotSnapshot *s,
                                 uint32_t now, bool enabled)
 {
+#if ROBOT_STRAIGHT_TEST
+    /* Explicit no-line bench mode. No line task is running: ignore only its
+     * inputs, retaining all range, motor and system safety checks below. */
+    RobotSnapshot straight = *s;
+    straight.line = (RobotLine){.timestamp_ms = now, .state = ROBOT_LINE_FOUND,
+                                .error = 0};
+    straight.stop_latched &= (uint8_t)~ROBOT_FAULT_LINE;
+    straight.faults &= (uint8_t)~ROBOT_FAULT_LINE;
+    c->latched &= (uint8_t)~ROBOT_FAULT_LINE;
+    s = &straight;
+#endif
 #if !ROBOT_ULTRASONIC_STOP_ENABLE
     /* Policy-only bypass: keep real range data/faults in RobotState and
      * telemetry. Mask ONLY range inputs here, including prior range history;

@@ -5,6 +5,7 @@ static ID state_mutex, stop_flag;
 static volatile ID motor_task_id;
 static volatile BOOL armed; /* sensor-triggered latches apply only once running */
 static volatile BOOL range_blocked;
+static volatile BOOL scan_active;
 static RobotSnapshot state;
 
 UW robot_now_ms(void)
@@ -35,6 +36,7 @@ ER robot_state_init(void)
     state = (RobotSnapshot){.mode = ROBOT_INITIALISING,
         .faults = ROBOT_FAULT_NETWORK | ROBOT_FAULT_TERRAIN};
     range_blocked = FALSE;
+    scan_active = FALSE;
     f.flgatr = TA_TFIFO | TA_WMUL;
     stop_flag = tk_cre_flg(&f);
     if (stop_flag < E_OK) return stop_flag;
@@ -44,6 +46,14 @@ ER robot_state_init(void)
 
 void robot_set_motor_task(ID tid) { motor_task_id = tid; }
 void robot_set_armed(void) { armed = TRUE; }
+BOOL robot_scan_active(void) { return scan_active; }
+void robot_scan_begin(void)
+{
+    scan_active = TRUE;
+    ID tid = motor_task_id;
+    if (tid > 0 && tid != tk_get_tid()) tk_wup_tsk(tid);
+}
+void robot_scan_end(void) { scan_active = FALSE; }
 
 void robot_request_stop(UB cause)
 {
