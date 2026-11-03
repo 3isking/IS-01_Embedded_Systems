@@ -81,6 +81,15 @@ LOCAL ID mbf_telem, mbf_barcode, mbf_barcode_debug;
 LOCAL volatile UW barcode_debug_dropped;
 LOCAL volatile UW dropped, sequence;
 
+static void drop_event(void)
+{
+#if TK_SUPPORT_SMP
+    atomic_inc((UW *)&dropped); /* only the rare overflow path */
+#else
+    ++dropped;
+#endif
+}
+
 EXPORT ER telemetry_init(void)
 {
     T_CMBF cmbf = {0};
@@ -109,16 +118,44 @@ EXPORT void telem_barcode_edge(UH raw, UW width_us, UW narrow_us, UB classificat
 
 EXPORT void telem_barcode_debug_drain(void)
 {
-    BarcodeEdge e;
+    BarcodeDebug e;
     static UW reported_drops;
-    /* Bound console work to eight bar records per second, not per ADC sample. */
+    /* Bound console work; drop debug records rather than block acquisition. */
     for (unsigned n = 0; n < 8 && mbf_barcode_debug > 0; ++n) {
         if (tk_rcv_mbf(mbf_barcode_debug, &e, TMO_POL) != (INT)sizeof(e)) break;
-        const char *kind = e.classification == 'S' ? "SHORT" :
-                           e.classification == 'L' ? "LONG" :
-                           e.classification == '!' ? "TOO_FAST" : "UNKNOWN";
-        tm_printf((UB*)"BC: raw=%u bar=%u us %s narrow=%u us\n",
-                  (UINT)e.raw, (UINT)e.width_us, kind, (UINT)e.narrow_us);
+        if (e.kind == BARCODE_DEBUG_STATUS) {
+            tm_printf((UB*)"BC: t=%u ms GP28 raw=%u min/max=%u/%u level=%d/1000 %s adc=%s decode=%s edges=%u samples=%u adc_err=%u gap_max=%u us\n",
+                      (UINT)(e.time_us / 1000u), (UINT)e.raw, (UINT)e.min_raw,
+                      (UINT)e.max_raw, (INT)e.level, e.black_now ? "BLACK" : "WHITE",
+                      e.adc_ok ? "OK" : "FAIL", e.enabled ? "ON" : "OFF",
+                      (UINT)e.edges, (UINT)e.samples, (UINT)e.adc_errors, (UINT)e.max_gap_us);
+            tm_printf((UB*)"BC: cal white=%u black=%u switch_black~%d switch_white~%d levels=%u/%u active=%u runs=%u/9 chars=%u narrow=%u us bias=%d us\n",
+                      (UINT)e.white, (UINT)e.black,
+                      (INT)e.white + ((INT)e.black - e.white) * ROBOT_BARCODE_BLACK_LEVEL / 1000,
+                      (INT)e.white + ((INT)e.black - e.white) * ROBOT_BARCODE_WHITE_LEVEL / 1000,
+                      (UINT)ROBOT_BARCODE_BLACK_LEVEL, (UINT)ROBOT_BARCODE_WHITE_LEVEL,
+                      (UINT)e.active, (UINT)e.count, (UINT)e.length, (UINT)e.narrow_us,
+                      (INT)e.bias_us);
+        } else if (e.kind == BARCODE_DEBUG_EDGE) {
+            int64_t adjusted = code39_adjust_width(e.width_us, !e.black_now, e.bias_us);
+            char classification = adjusted > 0 && adjusted <= UINT32_MAX
+                ? code39_width_class((uint32_t)adjusted, e.narrow_us) : '?';
+            const char *width = classification == 'S' ? "SHORT" :
+                                classification == 'L' ? "LONG" :
+                                classification == '!' ? "TOO_FAST" : "UNKNOWN";
+            tm_printf((UB*)"BC: t=%u ms %s->%s raw=%u level=%d ended_%s=%u us %s narrow=%u us bias=%d us\n",
+                      (UINT)(e.time_us / 1000u), e.black_now ? "WHITE" : "BLACK",
+                      e.black_now ? "BLACK" : "WHITE", (UINT)e.raw, (INT)e.level,
+                      e.black_now ? "space" : "bar", (UINT)e.width_us, width,
+                      (UINT)e.narrow_us, (INT)e.bias_us);
+        } else {
+            tm_printf((UB*)"BC: t=%u ms %s char=%c active=%u runs=%u/9 chars=%u narrow=%u us bias=%d us text=[%s]\n",
+                      (UINT)(e.time_us / 1000u), code39_event_name((Code39Event)e.event),
+                      e.character ? e.character : '?', (UINT)e.active, (UINT)e.count,
+                      (UINT)e.length, (UINT)e.narrow_us, (INT)e.bias_us, e.text);
+            /* Completed text is independently queued as a priority result;
+             * debug queue overflow must not lose or duplicate that report. */
+        }
     }
     UW drops = barcode_debug_dropped;
     if (drops != reported_drops) {
@@ -127,34 +164,20 @@ EXPORT void telem_barcode_debug_drain(void)
     }
 }
 
-EXPORT void telem_barcode(const char *text)
-{
-    unsigned n = 0;
-    while (n < 32 && text[n]) ++n;
-    if (!n || text[n] || mbf_barcode <= 0) return;
-    if (tk_snd_mbf(mbf_barcode, text, n, TMO_POL) != E_OK) dropped++;
-}
-
-EXPORT int telem_net_barcode(char *buf, int max)
-{
-    if (max < 33 || mbf_barcode <= 0) return 0;
-    int n = tk_rcv_mbf(mbf_barcode, buf, TMO_POL);
-    return n > 0 ? n : 0;
-}
-
 EXPORT void telem_log(UB src, UB evt, H value)
 {
     T_TELEM_EVT e = {robot_now_ms(), src, evt, value};
     if (mbf_telem <= 0 || tk_snd_mbf(mbf_telem, &e, sizeof(e), TMO_POL) != E_OK)
-        dropped++;
+        drop_event();
 }
 
 EXPORT void telem_net_connected(int connected)
 {
-    robot_network_status(connected ? TRUE : FALSE);
+    connected = connected != 0;
+    network_connected = connected; /* single network owner; scalar hand-over */
 }
 
-EXPORT int telem_net_status_json(char *buf, int max)
+static int prepare_status_json(char *buf, int max)
 {
     RobotSnapshot s;
     if (max < TELEM_JSON_MAX || robot_snapshot(&s) != E_OK) return 0;
@@ -167,7 +190,7 @@ EXPORT int telem_net_status_json(char *buf, int max)
         "\"range\":{\"cm\":%u,\"st\":%u,\"age\":%u},"
         "\"duty\":[%d,%d],\"odo\":{\"valid\":%u,\"mm\":%d,\"mm_s\":%d},"
         "\"hump\":{\"st\":%u,\"flags\":%u,\"pitch\":%d,\"h\":%u,\"peak\":%u,\"max\":%u},"
-        "\"ctl\":{\"gap_max\":%u,\"miss\":%u},\"drop\":%u}",
+        "\"ctl\":{\"gap_max\":%u,\"miss\":%u,\"encoder_fb\":%u},\"drop\":%u}",
         (UINT)sequence++, (UINT)now, (UINT)s.mode, (UINT)s.faults, (UINT)s.stop_latched,
         (UINT)s.line.state, (INT)s.line.error, (UINT)(now - s.line.timestamp_ms),
         (UINT)s.range.distance_cm, (UINT)s.range.state, (UINT)(now - s.range.timestamp_ms),
@@ -175,14 +198,15 @@ EXPORT int telem_net_status_json(char *buf, int max)
         (INT)s.motor.distance_mm, (INT)s.motor.speed_mm_s,
         (UINT)s.terrain.state, (UINT)s.terrain.flags, (INT)s.terrain.pitch_cdeg,
         (UINT)s.terrain.height_mm, (UINT)s.terrain.peak_mm, (UINT)s.terrain.max_peak_mm,
-        (UINT)s.motor_gap_max_ms, (UINT)s.motor_missed_deadlines, (UINT)dropped);
+        (UINT)s.motor_gap_max_ms, (UINT)s.motor_missed_deadlines,
+        (UINT)ROBOT_ENCODER_FEEDBACK_ENABLE, (UINT)(dropped + publish_errors));
 }
 
 LOCAL const char *const src_name[] = {"?", "motor", "ultra", "line", "barcode", "imu", "nav"};
 LOCAL const char *const evt_name[] = {"?", "obstacle", "clear", "stall", "barcode", "state", "hump"};
 #define NAME(table, i) (((UINT)(i) < sizeof(table) / sizeof((table)[0])) ? (table)[(i)] : "?")
 
-EXPORT int telem_net_event_json(char *buf, int max)
+static int prepare_event_json(char *buf, int max)
 {
     T_TELEM_EVT e;
     if (max < TELEM_JSON_MAX || mbf_telem <= 0 ||
@@ -191,3 +215,56 @@ EXPORT int telem_net_event_json(char *buf, int max)
         (const UB*)"{\"t\":%u,\"src\":\"%s\",\"evt\":\"%s\",\"v\":%d}",
         (UINT)e.time_ms, NAME(src_name, e.src), NAME(evt_name, e.evt), (INT)e.value);
 }
+
+/* Called ONLY by the low-priority status task. The network owner only copies
+ * ready packets: no state mutex, JSON formatting or raw-event draining there.
+ * Status t/age fields describe capture time, not eventual transmission time. */
+EXPORT void telem_net_prepare(void)
+{
+    static UW last_prepare;
+    static int reported_network = -1;
+    int connected = network_connected;
+    /* Only the low-priority task touches RobotState, once per transition.
+     * Retry a failed lock; also covers connection before application startup. */
+    if (reported_network != connected &&
+        robot_network_status(connected ? TRUE : FALSE) == E_OK)
+        reported_network = connected;
+    if (!connected) return;
+    UW now = robot_now_ms();
+    if (now - last_prepare < TELEM_STATUS_PERIOD_MS) return;
+    last_prepare = now;
+    UW start = in_w(TIMER_TIMERAWL);
+    runtime_begin(&runtime_telem, start, 0);
+    char buf[TELEM_JSON_MAX];
+    /* Discard the previous status before rebuilding; reuse one buffer to keep
+     * the status task's 2 KB stack bounded. Only this task produces packets. */
+    (void)tk_rcv_mbf(mbf_status_packet, buf, TMO_POL);
+    int len = prepare_status_json(buf, sizeof(buf));
+    if (len > 0 && tk_snd_mbf(mbf_status_packet, buf, len, TMO_POL) != E_OK)
+        drop_event();
+    for (unsigned n = 0; n < 4; ++n) {
+        len = prepare_event_json(buf, sizeof(buf));
+        if (len <= 0) break;
+        if (tk_snd_mbf(mbf_event_packet, buf, len, TMO_POL) != E_OK) drop_event();
+    }
+    runtime_end(&runtime_telem, start, in_w(TIMER_TIMERAWL));
+}
+
+static int take_packet(ID id, char *buf, int max, int required)
+{
+    if (id <= 0 || max < required) return 0;
+    int len = tk_rcv_mbf(id, buf, TMO_POL);
+    if (len <= 0 || len >= max) return 0;
+    buf[len] = 0;
+    return len;
+}
+EXPORT int telem_net_status_json(char *buf, int max)
+{
+    return take_packet(mbf_status_packet, buf, max, TELEM_JSON_MAX);
+}
+EXPORT int telem_net_event_json(char *buf, int max)
+{
+    return take_packet(mbf_event_packet, buf, max, TELEM_EVENT_JSON_MAX);
+}
+EXPORT void telem_net_publish_failed(void) { ++publish_errors; }
+EXPORT unsigned int telem_net_clock_us(void) { return in_w(TIMER_TIMERAWL); }

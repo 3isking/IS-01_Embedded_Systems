@@ -72,6 +72,14 @@ static void EnableInt(INT irq, INT pri) { (void)irq; (void)pri; }
 static ER tk_set_flg(ID id, UINT bits) { (void)id; done |= bits; return E_OK; }
 static ER tk_clr_flg(ID id, UINT mask) { (void)id; done &= mask; return E_OK; }
 
+#include "../../app_program/gpio_irq.h"
+ER app_gpio_irq_register(AppGpioHandler handler)
+{
+    T_DINT def = {TA_HLNG, (FP)handler};
+    return tk_def_int(13, &def);
+}
+#define DRV_ENCODER_H /* hardware encoder tested separately */
+static ER encoder_init(void) { return E_OK; }
 #include "../../app_program/subsystem5/drv_ultrasonic.c"
 
 enum Capture {
@@ -141,7 +149,9 @@ static void check(enum Capture kind, ER expected)
 int main(void)
 {
     assert(S5_US_TRIG_PIN != S5_US_ECHO_PIN);
-    assert(S5_SCAN_ON_BLOCK == 0);
+    /* Scanning may be enabled: servo must not share a motor PWM slice. */
+    assert(!S5_USE_SCAN || (((S5_SERVO_PIN >> 1) & 7) != 4 &&
+                            ((S5_SERVO_PIN >> 1) & 7) != 5));
     assert(us_init() == E_OK);
     edge(ECHO_EDGES, 100); /* unarmed stray edges do not signal completion */
     assert(done == 0);

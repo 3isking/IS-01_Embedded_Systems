@@ -6,6 +6,9 @@
 ER robot_state_init(void);
 ER robot_snapshot(RobotSnapshot *out); /* bounded 1-tick lock; check return */
 UB robot_stop_latched(void);          /* hard latches + current sensor stop requests */
+BOOL robot_scan_active(void);        /* motor inhibit while sensor faces sideways */
+void robot_scan_begin(void);         /* ultrasonic owner only */
+void robot_scan_end(void);           /* only after sensor is centred */
 BOOL robot_range_blocked(void);       /* lock-free read of current obstacle hold */
 UW robot_now_ms(void);                /* common monotonic 32-bit clock */
 void robot_wait_period(UW start_ms, UW period_ms, BOOL interruptible);
@@ -16,5 +19,5 @@ ER robot_publish_line(const RobotLine *line);
 ER robot_publish_range(const RobotRange *range);
 ER robot_publish_terrain(const TerrainTelemetry *terrain);
 ER robot_publish_motor(const RobotMotor *motor, UB mode, UW max_gap, UW misses);
-void robot_network_status(BOOL connected); /* network owns ONLY its fault bit */
+ER robot_network_status(BOOL connected); /* telemetry owns ONLY network fault bit */
 #endif

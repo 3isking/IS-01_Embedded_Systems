@@ -104,6 +104,15 @@ EXPORT void startup_clock(ATR clkatr)
 
 	out_w(CLK_REF+CLK_x_DIV, div);
 
+	/* TIMERAWL uses the watchdog tick, whereas kernel SysTick uses clk_sys.
+	 * The SDK runtime normally sets this up, but this kernel boots without it.
+	 * Always program 12 ref cycles per tick for a 12 MHz XOSC: 1 us/tick.
+	 * Otherwise cold boot can leave CYCLES=0 (512 ref clocks), making sensor
+	 * durations ~42.7x too small even though RTOS millisecond delays look right.
+	 * Do not reset TIMER or enable the watchdog reset countdown. */
+	out_w(RP2040_WATCHDOG_TICK_REG, RP2040_WATCHDOG_TICK_ENABLE | XOSC_MHz);
+	while (!(in_w(RP2040_WATCHDOG_TICK_REG) & RP2040_WATCHDOG_TICK_RUNNING));
+
 	/* CLK SYS settings */
 	div = (TMCLK_MHz << 8) / TMCLK_MHz;
 	if (div > in_w(CLK_SYS+CLK_x_DIV)) out_w(CLK_SYS+CLK_x_DIV, div);

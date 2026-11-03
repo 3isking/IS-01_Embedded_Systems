@@ -1,11 +1,49 @@
 #include "robot_state.h"
 #include "robot_config.h"
+#if TK_SUPPORT_SMP
+#include <tk/smp.h>
+#endif
 
 static ID state_mutex, stop_flag;
 static volatile ID motor_task_id;
 static volatile BOOL armed; /* sensor-triggered latches apply only once running */
 static volatile BOOL range_blocked;
+static volatile BOOL scan_active;
 static RobotSnapshot state;
+/* Healthy samples normally have nothing to withdraw. Avoid a kernel event-
+ * flag clear on every 2 ms acquisition; track requests only on rare faults.
+ * Updates are atomic across cores, and claims happen BEFORE flag withdrawal
+ * so a concurrent new request remains pending for a subsequent healthy update. */
+static volatile UW sensor_requests;
+
+static void mark_sensor_request(UW bits)
+{
+    bits &= ROBOT_SENSOR_FAULTS;
+    if (!bits) return;
+#if TK_SUPPORT_SMP
+    atomic_bitset((UW *)&sensor_requests, bits);
+#else
+    UINT intsts;
+    DI(intsts);
+    sensor_requests |= bits;
+    EI(intsts);
+#endif
+}
+
+static void withdraw_sensor_request(UB bit)
+{
+    if (!(sensor_requests & bit)) return;
+#if TK_SUPPORT_SMP
+    atomic_bitclr((UW *)&sensor_requests, bit);
+#else
+    UINT intsts;
+    DI(intsts);
+    sensor_requests &= (UW)~bit;
+    EI(intsts);
+#endif
+    if (tk_clr_flg(stop_flag, (UINT)~bit) < E_OK)
+        mark_sensor_request(bit); /* retry after an unsuccessful withdrawal */
+}
 
 UW robot_now_ms(void)
 {
@@ -35,6 +73,8 @@ ER robot_state_init(void)
     state = (RobotSnapshot){.mode = ROBOT_INITIALISING,
         .faults = ROBOT_FAULT_NETWORK | ROBOT_FAULT_TERRAIN};
     range_blocked = FALSE;
+    scan_active = FALSE;
+    sensor_requests = 0;
     f.flgatr = TA_TFIFO | TA_WMUL;
     stop_flag = tk_cre_flg(&f);
     if (stop_flag < E_OK) return stop_flag;
@@ -44,6 +84,14 @@ ER robot_state_init(void)
 
 void robot_set_motor_task(ID tid) { motor_task_id = tid; }
 void robot_set_armed(void) { armed = TRUE; }
+BOOL robot_scan_active(void) { return scan_active; }
+void robot_scan_begin(void)
+{
+    scan_active = TRUE;
+    ID tid = motor_task_id;
+    if (tid > 0 && tid != tk_get_tid()) tk_wup_tsk(tid);
+}
+void robot_scan_end(void) { scan_active = FALSE; }
 
 void robot_request_stop(UB cause)
 {
@@ -51,7 +99,10 @@ void robot_request_stop(UB cause)
     cause &= (UB)~ROBOT_FAULT_RANGE;
 #endif
     if (!cause) return;
-    if (stop_flag > 0) tk_set_flg(stop_flag, cause);
+    if (stop_flag > 0) {
+        tk_set_flg(stop_flag, cause);
+        mark_sensor_request(cause);
+    }
     ID tid = motor_task_id;
     if (tid > 0 && tid != tk_get_tid()) tk_wup_tsk(tid);
 }
@@ -104,7 +155,7 @@ ER robot_publish_line(const RobotLine *line)
     /* Only this sensor's publisher withdraws its request. The controller
      * still holds zero output until the combined healthy-data dwell passes. */
     if (line->state == ROBOT_LINE_FOUND)
-        tk_clr_flg(stop_flag, (UINT)~ROBOT_FAULT_LINE);
+        withdraw_sensor_request(ROBOT_FAULT_LINE);
     return E_OK;
 }
 ER robot_publish_range(const RobotRange *range)
@@ -123,7 +174,7 @@ ER robot_publish_range(const RobotRange *range)
     range_blocked = !bad && range->state == ROBOT_RANGE_BLOCKED;
     tk_unl_mtx(state_mutex);
     if (!bad && range->state == ROBOT_RANGE_CLEAR)
-        tk_clr_flg(stop_flag, (UINT)~ROBOT_FAULT_RANGE);
+        withdraw_sensor_request(ROBOT_FAULT_RANGE);
     if (armed && range_blocked) {
         ID tid = motor_task_id;
         if (tid > 0 && tid != tk_get_tid()) tk_wup_tsk(tid);
@@ -152,9 +203,11 @@ ER robot_publish_motor(const RobotMotor *motor, UB mode, UW max_gap, UW misses)
     tk_unl_mtx(state_mutex);
     return E_OK;
 }
-void robot_network_status(BOOL connected)
+ER robot_network_status(BOOL connected)
 {
-    if (lock_state() < E_OK) return;
+    ER er = lock_state();
+    if (er < E_OK) return er;
     fault(ROBOT_FAULT_NETWORK, !connected);
     tk_unl_mtx(state_mutex);
+    return E_OK;
 }

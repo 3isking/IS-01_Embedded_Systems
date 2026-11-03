@@ -51,11 +51,17 @@ EXPORT void EnableInt_nvic( UINT intno, INT level )
 	UINT	imask;
 	
 	DI(imask);
-	/* Set interrupt priority level. */
-	*(_UB*)(NVIC_IPR(intno)) = (UB)INTPRI_GROUP(level, 0);
+	/* ARMv6-M NVIC priorities require aligned 32-bit accesses, even though
+	 * each field occupies one byte. A byte store can leave priority at 0.
+	 * Preserve the other three fields in this word; local IRQ masking protects
+	 * the read-modify-write against another setter on this processor. */
+	UW reg = NVIC_IPR((intno / 4u) * 4u);
+	UINT shift = (intno % 4u) * 8u;
+	UW priority = (UW)(UB)INTPRI_GROUP(level, 0);
+	out_w(reg, (in_w(reg) & ~(0xffu << shift)) | (priority << shift));
 
 	/* Enables the specified interrupt. */
-	*(_UW*)(NVIC_ISER(intno)) = (0x01U << (intno % 32));
+	out_w(NVIC_ISER(intno), 0x01u << (intno % 32u));
 
 	EI(imask);
 }

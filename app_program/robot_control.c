@@ -21,6 +21,17 @@ static RobotDecision stopped(uint8_t mode, uint8_t causes)
 RobotDecision robot_control_step(RobotControl *c, const RobotSnapshot *s,
                                 uint32_t now, bool enabled)
 {
+#if ROBOT_STRAIGHT_TEST
+    /* Explicit no-line bench mode. No line task is running: ignore only its
+     * inputs, retaining all range, motor and system safety checks below. */
+    RobotSnapshot straight = *s;
+    straight.line = (RobotLine){.timestamp_ms = now, .state = ROBOT_LINE_FOUND,
+                                .error = 0};
+    straight.stop_latched &= (uint8_t)~ROBOT_FAULT_LINE;
+    straight.faults &= (uint8_t)~ROBOT_FAULT_LINE;
+    c->latched &= (uint8_t)~ROBOT_FAULT_LINE;
+    s = &straight;
+#endif
 #if !ROBOT_ULTRASONIC_STOP_ENABLE
     /* Policy-only bypass: keep real range data/faults in RobotState and
      * telemetry. Mask ONLY range inputs here, including prior range history;
@@ -211,16 +222,21 @@ uint8_t robot_line_classify(const uint16_t raw[3], const uint16_t white[3],
      * both white = straight; black on either side = steer toward that side.
      * This layout cannot distinguish a centred line from a completely lost
      * line when both sensors see white. FOUND means a usable steering state. */
-    int value[3] = {0};
+    int value[2] = {0};
     *error = 0;
     for (unsigned i = 0; i < 2; ++i) {
         int contrast = (int)black[i] - white[i];
         if (raw[i] > 4095 || white[i] > 4095 || black[i] > 4095 ||
             (contrast > -ROBOT_MIN_IR_CONTRAST && contrast < ROBOT_MIN_IR_CONTRAST))
             return ROBOT_LINE_FAULT;
-        value[i] = ((int)raw[i] - white[i]) * 1000 / contrast;
-        if (value[i] < 0) value[i] = 0;
-        if (value[i] > 1000) value[i] = 1000;
+        int delta = (int)raw[i] - white[i];
+        if (contrast < 0) { contrast = -contrast; delta = -delta; }
+        /* Values outside calibration clamp to an endpoint anyway. Avoid the
+         * division on these common all-white/all-black samples, retaining
+         * exact integer truncation for every intermediate steering value. */
+        if (delta <= 0) value[i] = 0;
+        else if (delta >= contrast) value[i] = 1000;
+        else value[i] = delta * 1000 / contrast;
     }
     bool left_black = value[0] >= 600;
     bool right_black = value[1] >= 600;

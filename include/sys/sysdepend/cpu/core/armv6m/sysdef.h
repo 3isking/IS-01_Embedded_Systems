@@ -100,7 +100,8 @@
 #define NVIC_ICPR_BASE	0xE000E280
 #define NVIC_ICPR(x)	(NVIC_ICPR_BASE + (((x) / 32) << 2))
 
-/* Interrupt Priority Registers (IPR) are byte-accessible. */
+/* ARMv6-M NVIC IPR is WORD-accessible only. x is a byte OFFSET: align
+ * to (irq / 4) * 4, then select its 8-bit field within that 32-bit word. */
 #define NVIC_IPR_BASE	0xE000E400
 #define NVIC_IPR(x)	(NVIC_IPR_BASE + (x))
 

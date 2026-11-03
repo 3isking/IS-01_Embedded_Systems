@@ -153,8 +153,7 @@ EXPORT ER scan_run(S5_SCAN *s)
 	if (s == NULL) {
 		return E_PAR;
 	}
-	s->n = 0;
-	s->valid = 0;
+	*s = (S5_SCAN){0}; /* discard geometry from the previous obstacle */
 	s->side = S5_SIDE_NONE;
 	tk_get_tim(&t0);
 
@@ -262,6 +261,11 @@ EXPORT ER scan_analyse(S5_SCAN *s)
 	R = grow(s, c, +1, lim);
 	s->left_edge_deg  = s->pt[L].deg;
 	s->right_edge_deg = s->pt[R].deg;
+	/* Width is not measurable unless background is seen beyond BOTH edges.
+	 * Never label a clipped sweep as a complete obstacle width. */
+	if (L == 0 || R == n - 1) {
+		return E_IO;
+	}
 
 	/* beam correction: pull each edge in by the beam half-angle */
 	aL = s->pt[L].deg + S5_BEAM_HALF_DEG;
@@ -354,6 +358,9 @@ EXPORT void scan_print(const S5_SCAN *s)
 		  s->valid ? "valid" : "INVALID");
 	for (i = 0; i < s->n; i++) {
 		tm_printf((UB*)"scan:   %4d deg  %3d cm\n", s->pt[i].deg, s->pt[i].dist_cm);
+	}
+	if (!s->valid) {
+		tm_printf((UB*)"scan: width unavailable -- insufficient echoes, no object, or obstacle extends beyond sweep\n");
 	}
 	if (s->valid) {
 		tm_printf((UB*)"scan: closest %d cm at %d deg | edges %d..%d deg | width %d cm"

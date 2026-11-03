@@ -28,14 +28,17 @@
 #include "mqtt_utk.h"
 #include <tm/tmonitor.h>
 #include "../../../../app_program/subsystem1/telemetry_net.h"
+#include "../../../../app_program/runtime_stats.h"
 
 #define MQTT_UTK_HEARTBEAT_MS   1000	/* 1 Hz heartbeat */
 #define MQTT_UTK_KEEPALIVE_S    60
 #define MQTT_UTK_RETRY_MS       3000
 
 /* Telemetry (Buddy 1): published from this task every 200 ms */
-#define MQTT_UTK_TELEM_MS       200	/* 5 Hz */
-#define MQTT_UTK_TELEM_EVT_MAX  4	/* events per tick, keeps this task short */
+#define MQTT_UTK_TELEM_MS       TELEM_STATUS_PERIOD_MS
+#define MQTT_UTK_TELEM_EVT_MAX  4
+#define MQTT_UTK_TELEM_BYTES    768u
+#define MQTT_UTK_TELEM_WORK_US  500u /* checked between publishes, not a hard WCET */
 #define TOPIC_TELEM             "robot/IS01/telemetry"
 #define TOPIC_EVENT             "robot/IS01/event"
 #define TOPIC_LOG               "robot/IS01/log"
@@ -53,8 +56,8 @@ static void publish_done_cb(void *arg, err_t result)
 {
 	static err_t last_result = ERR_OK;
 	(void)arg;
-	if(result != ERR_OK && result != last_result) {
-		tm_printf((UB*)"mqtt: publish failed, err=%d\n", (int)result);
+	if(result != ERR_OK) {
+		telem_net_publish_failed(); /* never print from a network callback */
 	}
 	last_result = result;
 }
@@ -69,9 +72,10 @@ static void heartbeat_timeout(void *arg)
 
 	if(mqtt_client_is_connected(client)) {
 		len = tm_sprintf(payload, (const UB*)"hb %u", count++);
-		(void)mqtt_publish(client, MQTT_TOPIC, payload, (u16_t)len,
-				   0 /* qos */, 0 /* retain */,
-				   publish_done_cb, NULL);
+		if (mqtt_publish(client, MQTT_TOPIC, payload, (u16_t)len,
+				 0 /* qos */, 0 /* retain */,
+				 publish_done_cb, NULL) != ERR_OK)
+			telem_net_publish_failed();
 	}
 
 	/* Re-arms itself every call -- mqtt.c's connection callback (below)
@@ -80,34 +84,41 @@ static void heartbeat_timeout(void *arg)
 	sys_timeout(MQTT_UTK_HEARTBEAT_MS, heartbeat_timeout, NULL);
 }
 
-/* Telemetry: one status snapshot + up to MQTT_UTK_TELEM_EVT_MAX queued
- * events per tick. The JSON comes from telemetry.c (telemetry_net.h), so
- * this file still needs no tk/tkernel.h. Re-arms itself like the heartbeat. */
+/* Network owner only: copy prepared packets, then publish a bounded burst.
+ * No RobotState mutex or JSON formatting. Keep at most one failed event for
+ * the next tick; status is replaceable. Backpressure never triggers a spin. */
 static void telem_timeout(void *arg)
 {
-	char	buf[TELEM_JSON_MAX];
-	int	len;
-	int	n = 0;
-	static int log_pending_consume;
-	static char barcode_pending[33];
-	static int barcode_length;
-
+	char buf[TELEM_JSON_MAX];
+	static char pending_event[TELEM_EVENT_JSON_MAX];
+	static int pending_len;
+	unsigned int start = telem_net_clock_us(), bytes = 0;
+	int len;
 	(void)arg;
-
-	telem_net_connected(mqtt_client_is_connected(client));
+	runtime_begin(&runtime_publish, start, 0);
 	if(mqtt_client_is_connected(client)) {
 		len = telem_net_status_json(buf, (int)sizeof(buf));
 		if(len > 0) {
-			(void)mqtt_publish(client, TOPIC_TELEM, buf, (u16_t)len,
-					   0 /* qos */, 0 /* retain */,
-					   publish_done_cb, NULL);
+			if (mqtt_publish(client, TOPIC_TELEM, buf, (u16_t)len,
+					 0, 0, publish_done_cb, NULL) != ERR_OK) {
+				telem_net_publish_failed();
+				goto finished; /* full transport: defer events too */
+			}
+			bytes += (unsigned int)len;
 		}
-		while(n < MQTT_UTK_TELEM_EVT_MAX
-		      && (len = telem_net_event_json(buf, (int)sizeof(buf))) > 0) {
-			(void)mqtt_publish(client, TOPIC_EVENT, buf, (u16_t)len,
-					   0 /* qos */, 0 /* retain */,
-					   publish_done_cb, NULL);
-			n++;
+		for (int n = 0; n < MQTT_UTK_TELEM_EVT_MAX; ++n) {
+			if (telem_net_clock_us() - start >= MQTT_UTK_TELEM_WORK_US) break;
+			if (!pending_len)
+				pending_len = telem_net_event_json(pending_event, sizeof(pending_event));
+			if (!pending_len || bytes + (unsigned int)pending_len > MQTT_UTK_TELEM_BYTES)
+				break;
+			if (mqtt_publish(client, TOPIC_EVENT, pending_event, (u16_t)pending_len,
+					 0, 0, publish_done_cb, NULL) != ERR_OK) {
+				telem_net_publish_failed();
+				break;
+			}
+			bytes += (unsigned int)pending_len;
+			pending_len = 0;
 		}
 		/* At most one decoded barcode per tick, before diagnostic logs. */
 		if(!barcode_length)
@@ -132,6 +143,8 @@ static void telem_timeout(void *arg)
 			log_pending_consume = len;
 		}
 	}
+finished:
+	runtime_end(&runtime_publish, start, telem_net_clock_us());
 
 	sys_timeout(MQTT_UTK_TELEM_MS, telem_timeout, NULL);
 }

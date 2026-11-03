@@ -24,8 +24,13 @@ typedef struct { UINT flgptn; } T_RFLG;
 #define TA_WMUL 2
 #define TSK_SELF 0
 #define CNF_TIMER_PERIOD 10
+#define DI(saved) do { (saved) = 0; } while (0)
+#define EI(saved) ((void)(saved))
 
 static UINT flags;
+static unsigned clear_calls;
+static BOOL fail_clear;
+static void (*clear_hook)(void);
 static UW clock_ms;
 static BOOL fail_lock;
 static ER tk_get_otm(SYSTIM *t) { t->lo = clock_ms; return E_OK; }
@@ -35,7 +40,13 @@ static ER tk_can_wup(ID task) { (void)task; return E_OK; }
 static ID tk_cre_flg(T_CFLG *f) { (void)f; flags = 0; return 1; }
 static ID tk_cre_mtx(T_CMTX *m) { (void)m; return 2; }
 static ER tk_set_flg(ID id, UINT bits) { (void)id; flags |= bits; return E_OK; }
-static ER tk_clr_flg(ID id, UINT mask) { (void)id; flags &= mask; return E_OK; }
+static ER tk_clr_flg(ID id, UINT mask) {
+    (void)id; ++clear_calls;
+    if (fail_clear) return -1;
+    flags &= mask;
+    if (clear_hook) clear_hook();
+    return E_OK;
+}
 static ER tk_ref_flg(ID id, T_RFLG *out) { (void)id; out->flgptn = flags; return E_OK; }
 static ID tk_get_tid(void) { return 1; }
 static ER tk_wup_tsk(ID id) { (void)id; return E_OK; }
@@ -46,6 +57,7 @@ static ER tk_unl_mtx(ID id) { (void)id; return E_OK; }
 #include "../../app_program/robot_config.h"
 
 #if ROBOT_ULTRASONIC_STOP_ENABLE
+static void concurrent_line_request(void) { robot_request_stop(ROBOT_FAULT_LINE); }
 int main(void)
 {
     assert(robot_state_init() == E_OK);
@@ -76,6 +88,29 @@ int main(void)
     line.state = ROBOT_LINE_FOUND;
     assert(robot_publish_line(&line) == E_OK);
     assert(robot_stop_latched() == ROBOT_FAULT_SYSTEM);
+    unsigned cleared = clear_calls;
+    for (unsigned i = 0; i < 100; ++i) {
+        assert(robot_publish_line(&line) == E_OK);
+        assert(robot_publish_range(&range) == E_OK);
+    }
+    assert(clear_calls == cleared); /* healthy hot path performs no flag clears */
+    robot_request_stop(ROBOT_FAULT_LINE);
+    assert(robot_publish_line(&line) == E_OK);
+    assert(clear_calls == cleared + 1 && robot_stop_latched() == ROBOT_FAULT_SYSTEM);
+    robot_request_stop(ROBOT_FAULT_LINE);
+    fail_clear = TRUE;
+    assert(robot_publish_line(&line) == E_OK);
+    assert(robot_stop_latched() & ROBOT_FAULT_LINE);
+    fail_clear = FALSE;
+    assert(robot_publish_line(&line) == E_OK);
+    assert(robot_stop_latched() == ROBOT_FAULT_SYSTEM);
+    robot_request_stop(ROBOT_FAULT_LINE);
+    clear_hook = concurrent_line_request;
+    assert(robot_publish_line(&line) == E_OK);
+    assert(robot_stop_latched() & ROBOT_FAULT_LINE);
+    clear_hook = NULL;
+    assert(robot_publish_line(&line) == E_OK);
+    assert(robot_stop_latched() == ROBOT_FAULT_SYSTEM); /* new request was not lost */
 
     /* Simulate a new run's flags, then a real range fault followed by healthy
      * publishers and motor iterations. Sensor history must not be fed back

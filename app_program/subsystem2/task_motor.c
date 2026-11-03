@@ -2,21 +2,47 @@
 #include "../robot_state.h"
 #include "../robot_config.h"
 #include "../subsystem1/telemetry.h"
+#include "../subsystem1/diagnostics.h"
+#include "../runtime_stats.h"
+#include "drv_encoder.h"
+#include "encoder_odometry.h"
+#include "motion_test.h"
+#include "encoder_motor_control.h"
+
+#if ROBOT_MOTION_TEST && !ROBOT_ULTRASONIC_STOP_ENABLE
+#error "Powered motion test requires ultrasonic protection"
+#endif
 
 void motor_task(INT stacd, void *exinf)
 {
     (void)stacd; (void)exinf;
     RobotControl control = {0};
+    MotionTest motion_test = {0};
+    EncoderMotorControl encoder_control = {0};
+    UINT last_test_phase = 255, reported_encoder_faults = 0;
+    if (ROBOT_MOTION_TEST) {
+        gpio_set_pin(ROBOT_CAL_BUTTON_PIN, GPIO_MODE_IN);
+        clr_w(GPIO(ROBOT_CAL_BUTTON_PIN), GPIO_PDE);
+        set_w(GPIO(ROBOT_CAL_BUTTON_PIN), GPIO_PUE);
+    }
     UW last = robot_now_ms(), max_gap = 0, misses = 0;
     bool commanded_motion = false, armed = false;
     uint8_t last_mode = 0xff;
+    W previous_left = 0, previous_right = 0;
+    UW previous_encoder_ms = last, last_encoder_log = last;
+    BOOL encoder_previous_valid = FALSE;
     if (!motor_claim_owner()) {
         robot_request_stop(ROBOT_FAULT_MOTOR);
         tk_ext_tsk();
     }
     robot_set_motor_task(tk_get_tid());
     motor_stop();
+#if !ROBOT_ENCODER_FEEDBACK_ENABLE
+    diagnostic_send(&(RobotDiagnostic){.kind = DIAG_ENCODER_BYPASS});
+#endif
     for (;;) {
+        UW work_start = in_w(TIMER_TIMERAWL);
+        runtime_begin(&runtime_motor, work_start, ROBOT_MOTOR_PERIOD_MS * 1000u);
         UW now = robot_now_ms(), gap = now - last;
         last = now;
         if (gap > max_gap) max_gap = gap;
@@ -24,11 +50,56 @@ void motor_task(INT stacd, void *exinf)
         if (commanded_motion && gap > ROBOT_CONTROL_MAX_GAP_MS)
             robot_request_stop(ROBOT_FAULT_MOTOR);
 
+        EncoderReading enc;
+        encoder_read(&enc);
+        if (enc.left_invalid || enc.right_invalid) {
+            for (unsigned wheel = 0; wheel < 2; ++wheel) {
+                UW bad = wheel ? enc.right_invalid : enc.left_invalid;
+                if (!bad || (reported_encoder_faults & (1u << wheel))) continue;
+                EncoderCaptureFault f;
+                if (!encoder_capture_fault(wheel, &f)) continue;
+                if (diagnostic_send(&(RobotDiagnostic){.kind = DIAG_ENCODER_CAPTURE,
+                    .data.value = {(W)wheel, (W)f.timestamp_us, (W)f.previous_phase,
+                        (W)f.captured_phase, (W)f.causes, (W)f.edge_bits, f.count_before}}))
+                    reported_encoder_faults |= 1u << wheel;
+            }
+        }
         RobotSnapshot snapshot;
         RobotDecision decision = {0, 0, ROBOT_FAULT_STOP, ROBOT_FAULT_SYSTEM};
-        if (robot_snapshot(&snapshot) == E_OK) {
+        if (ROBOT_MOTION_TEST) {
+            BOOL snapshot_ok = robot_snapshot(&snapshot) == E_OK;
+            BOOL clear = snapshot_ok && !robot_scan_active() &&
+                now - snapshot.range.timestamp_ms <= ROBOT_RANGE_MAX_AGE_MS &&
+                snapshot.range.state == ROBOT_RANGE_CLEAR && snapshot.range.error == 0 &&
+                snapshot.range.distance_cm > 0 && snapshot.range.distance_cm <= 511;
+            decision = motion_test_step(&motion_test, now, enc.left_count, enc.right_count,
+                enc.valid, clear, !snapshot_ok || snapshot.stop_latched != 0,
+                gpio_get_val(ROBOT_CAL_BUTTON_PIN) == 0, ROBOT_DRIVE_ENABLE && !APP_TEST);
+            if (motion_test.phase != MT_WAIT && !armed) {
+                robot_set_armed();
+                armed = true;
+            }
+        } else if (robot_scan_active()) {
+            /* Pausing policy avoids treating the deliberately old forward
+             * range as a sensor failure during the multi-second servo sweep. */
+            decision = (RobotDecision){0, 0, ROBOT_OBSTACLE_HOLD, 0};
+        } else if (robot_snapshot(&snapshot) == E_OK) {
             decision = robot_control_step(&control, &snapshot, now,
                                            ROBOT_DRIVE_ENABLE && !APP_TEST);
+        }
+        if (!ROBOT_MOTION_TEST && ROBOT_ENCODER_FEEDBACK_ENABLE) {
+            decision = encoder_motor_apply(&encoder_control, decision, now,
+                                            enc.left_count, enc.right_count, enc.valid);
+            if (encoder_control.fault) {
+                diagnostic_send(&(RobotDiagnostic){.kind = DIAG_ENCODER_FAULT,
+                    .data.value = {(W)encoder_control.fault}});
+            }
+        }
+        if (ROBOT_ENCODER_FEEDBACK_ENABLE &&
+            (decision.left_duty || decision.right_duty) && !enc.valid) {
+            /* Required in feedback/motion-test mode. Explicit open-loop
+             * bypass skips ONLY encoder-derived actuation constraints. */
+            decision = (RobotDecision){0, 0, ROBOT_FAULT_STOP, ROBOT_FAULT_MOTOR};
         }
         /* Sensor history belongs to control.latched and its recovery dwell.
          * Do not reassert withdrawn sensor flags every stopped cycle. */
@@ -49,7 +120,7 @@ void motor_task(INT stacd, void *exinf)
             if (stop) {
                 motor_stop();
                 decision = (RobotDecision){0, 0, ROBOT_FAULT_STOP, stop};
-            } else if (robot_range_blocked()) {
+            } else if (robot_scan_active() || robot_range_blocked()) {
                 motor_stop();
                 decision = (RobotDecision){0, 0, ROBOT_OBSTACLE_HOLD, 0};
             } else if (!motor_run_for(decision.left_duty, decision.right_duty,
@@ -59,11 +130,55 @@ void motor_task(INT stacd, void *exinf)
                 decision = (RobotDecision){0, 0, ROBOT_FAULT_STOP, ROBOT_FAULT_MOTOR};
             }
         } else motor_stop();
+        if (ROBOT_MOTION_TEST && motion_test.phase != last_test_phase) {
+            diagnostic_send(&(RobotDiagnostic){.kind = DIAG_MOTION_PHASE,
+                .data.value = {motion_test.phase, motion_test.reason,
+                               motion_test.progress[0], motion_test.progress[1]}});
+            last_test_phase = motion_test.phase;
+        }
         commanded_motion = decision.left_duty || decision.right_duty;
+        if (ROBOT_ENCODER_FEEDBACK_ENABLE && !commanded_motion)
+            encoder_motor_reset(&encoder_control);
         RobotMotor motor = {.timestamp_ms = now,
             .left_duty = decision.left_duty, .right_duty = decision.right_duty,
-            .measured_valid = false}; /* Never present PWM as speed/distance. */
+            .measured_valid = false};
+        motor.left_count = enc.left_count;
+        motor.right_count = enc.right_count;
+        motor.left_encoder_invalid = enc.left_invalid;
+        motor.right_encoder_invalid = enc.right_invalid;
+        motor.measured_valid = enc.valid;
+        if (enc.valid) {
+            motor.distance_mm = encoder_centre_mm(enc.left_count, enc.right_count);
+            motor.heading_mdeg = encoder_heading_mdeg(enc.left_count, enc.right_count);
+            UW elapsed = now - previous_encoder_ms;
+            if (encoder_previous_valid && elapsed) {
+                W dl = (W)((UW)enc.left_count - (UW)previous_left);
+                W dr = (W)((UW)enc.right_count - (UW)previous_right);
+                int64_t speed = (encoder_travel_um(dl, LEFT_ENCODER_COUNTS_PER_REV) +
+                                 encoder_travel_um(dr, RIGHT_ENCODER_COUNTS_PER_REV)) /
+                                ((int64_t)elapsed * 2); /* um/ms = mm/s */
+                if (speed > 32767) speed = 32767;
+                if (speed < -32768) speed = -32768;
+                motor.speed_mm_s = (int16_t)speed;
+            }
+        }
+        previous_left = enc.left_count; previous_right = enc.right_count;
+        previous_encoder_ms = now;
+        encoder_previous_valid = enc.valid;
+        if (now - last_encoder_log >= 1000) {
+            last_encoder_log = now;
+            if (ROBOT_MOTION_TEST && motion_test.phase == MT_WAIT) {
+                diagnostic_send(&(RobotDiagnostic){.kind = DIAG_MOTION_WAIT,
+                    .data.value = {(W)motion_forward_target(0), (W)motion_forward_target(1),
+                                   (W)motion_turn_target(0), (W)motion_turn_target(1)}});
+            }
+            diagnostic_send(&(RobotDiagnostic){.kind = DIAG_ODO,
+                .data.value = {motor.left_count, motor.right_count, motor.distance_mm,
+                    motor.speed_mm_s, motor.heading_mdeg, motor.measured_valid,
+                    (W)enc.left_invalid, (W)enc.right_invalid}});
+        }
         (void)robot_publish_motor(&motor, decision.mode, max_gap, misses);
+        runtime_end(&runtime_motor, work_start, in_w(TIMER_TIMERAWL));
         robot_wait_period(now, ROBOT_MOTOR_PERIOD_MS, TRUE);
     }
 }

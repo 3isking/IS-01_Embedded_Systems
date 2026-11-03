@@ -53,8 +53,8 @@ fixed.
 | GP1 | | (taken whenever the team builds with `CRASH_REPORT=1`) |
 | GP2 | S4 | LSM303D SDA, I2C1 |
 | GP3 | S4 | LSM303D SCL, I2C1 |
-| GP4 | S2 | *reserved:* left encoder A (not implemented) |
-| GP5 | S2 | *reserved:* left encoder B (not implemented) |
+| GP4 | S2 | left encoder A — x4 capture, shared core-0 GPIO IRQ |
+| GP5 | S2 | left encoder B — x4 capture, shared core-0 GPIO IRQ |
 | GP6 | S5 | HC-SR04 Trig |
 | GP7 | S5 | HC-SR04 Echo — **via 10k/15k divider, never 5 V direct** |
 | GP8 | S2 | left motor M1A (PWM 4A) |
@@ -65,8 +65,8 @@ fixed.
 | GP13 | | |
 | GP14 | | |
 | GP15 | S5 | *reserved:* SG90 servo (PWM 7B, not implemented) |
-| GP16 | S2 | *reserved:* right encoder A (not implemented) |
-| GP17 | S2 | *reserved:* right encoder B (not implemented) |
+| GP16 | S2 | right encoder A — x4 capture, shared core-0 GPIO IRQ |
+| GP17 | S2 | right encoder B — x4 capture, shared core-0 GPIO IRQ |
 | GP18 | | |
 | GP19 | S4 | *reserved:* IMU INT1/DRDY — leave unconnected |
 | GP20 | S3 | onboard user button: line calibration (WHITE, then BLACK) |
@@ -144,16 +144,18 @@ What students *can* do:
 
 ## 4. Task priorities
 
-1 is the highest. 1–4 are used by the kernel (USB console 3, WiFi 4). Each subsystem gets its own band by default;
-change it only by team agreement. Write down every task you create.
+1 is the highest. Acquisition preempts optional USB/network/diagnostic work.
+USB and WiFi remain pinned to their owning core; only their task priorities changed.
+See [lightweight telemetry](docs/LIGHTWEIGHT_TELEMETRY.md) for budgets and validation.
 
 | Subsystem | Priority band | Tasks (name – priority – core) |
 |---|---|---|
 | 2 | 12–13 | motor_task – 12 – core 1 (10 ms, highest application task) |
-| 3 | 14–15 | line_sensors – 14 – core 0 (10 ms) |
-| 5 | 16–17 | us_task – 16 – any (100 ms ping) |
+| 3 | 14–15 | line_sensors – 14 – core 0 (2 ms) |
+| 5 | 16–17 | us_task – 16 – core 0 (70 ms ping) |
 | 4 | 18–19 | terrain_task – 18 – any (20 ms) |
-| 1 | — | no task: telemetry formatted inside the kernel WiFi task (4, 200 ms) |
+| kernel | 20–21 | USB – 20 – core 0; WiFi/lwIP/MQTT – 21 – core 0 |
+| 1 | 24–25 | nav_status/JSON preparation – 24 – core 0; diagnostics – 25 – core 0 |
 
 Order follows the report: Motor P1 > Line P2 > Obstacle P3 > Terrain P4 > WiFi.
 The kernel tick is 1 ms (`CNF_TIMER_PERIOD`); timing is unmeasured on target.
@@ -189,9 +191,9 @@ limit there.
 
 | Object | Limit | Shared | S1 | S2 | S3 | S4 | S5 |
 |---|---|---|---|---|---|---|---|
-| Task | 32 | | | 1 | 1 | 1 | 1 |
+| Task | 32 | | 2 | 1 | 1 | 1 | 1 |
 | Event flag | 16 | 1 (stop) | | | | | 1 (+1 if beep) |
 | Mutex | 12 | 1 (Mstate) | | 1 | | | 1 |
-| Message buffer | 12 | | 1 | | | | |
+| Message buffer | 12 | | 7 (5 telemetry + 2 diagnostic) | | | | |
 
 (The kernel's USB and WiFi service tasks also use a few of these.)

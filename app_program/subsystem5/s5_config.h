@@ -26,7 +26,7 @@
 #else				/* --- my bench: Maker Pi Pico --------------------- */
 #define S5_US_TRIG_PIN		0	/* Grove 1 WHITE wire                 */
 #define S5_US_ECHO_PIN		1	/* Grove 1 YELLOW wire                */
-#define S5_SERVO_PIN		17	/* ESP-01 socket "GP16"               */
+#define S5_SERVO_PIN		12	/* ESP-01 socket "GP16"               */
 #define S5_BUZZER_PIN		18	/* on-board "BUZZER GP18"             */
 #endif
 
@@ -43,19 +43,18 @@
 #define S5_BEEP			0	/* 1 beep BLOCKED, 2 beeps CLEAR (beep.c).
 					   0 = integrated robot: the report
 					   baseline has no buzzer             */
-#define S5_USE_SCAN		0	/* TEMP test: servo signal held LOW;
-					   no PWM or scan while testing drive */
+#define S5_USE_SCAN		1	/* servo width scan while motors held stopped */
 #define S5_SCAN_STARTUP		0	/* no power-up sweep during drive test */
-#define S5_SCAN_ON_BLOCK	0	/* robot needs Motor Control's
-					   "stopped" ack first                */
+#define S5_SCAN_ON_BLOCK	1	/* waits for motor zero-duty acknowledgement */
+#define S5_SCAN_STOP_TIMEOUT_MS 500u
+#define S5_SCAN_STOP_SETTLE_MS 200u /* allow coast-down; not encoder confirmation */
 #define S5_ECHO_IRQ		1	/* 1 = Echo by interrupt, 0 = polling  */
 
 /* =====================================================================
  *  3. OBSTACLE DECISION
  * ===================================================================== */
-#define S5_STOP_CM		30	/* reading <= this -> BLOCKED (FR7;
-					   final value from A15 / the report) */
-#define S5_CLEAR_CM		35	/* must read > this ...                */
+#define S5_STOP_CM		20	/* filtered reading <=20 cm -> BLOCKED; verify braking distance */
+#define S5_CLEAR_CM		25	/* resume only above 25 cm: retain 5 cm hysteresis */
 #define S5_CLEAR_COUNT		3	/* ... this many pings in a row -> CLEAR */
 #define S5_FAULT_MS		300	/* no valid reading this long -> FAULT */
 #define S5_MEDIAN_LEN		3	/* median of last N readings (1 = off) */
@@ -84,13 +83,13 @@
 /* =====================================================================
  *  6. SERVO CALIBRATION (A15)
  * ===================================================================== */
-#define S5_SERVO_US_CENTER	1500	/* not straight ahead at 0? tune this  */
+#define S5_SERVO_US_CENTER	1400	/* not straight ahead at 0? tune this  */
 #define S5_SERVO_US_PER_DEG	11	/* +30 deg not 30 deg? tune this       */
 #define S5_SERVO_REVERSED	0	/* sweeps RIGHT first? set to 1        */
-#define S5_SERVO_DEG_MIN	(-15)	/* scan limits, left = negative        */
-#define S5_SERVO_DEG_MAX	15
-#define S5_SERVO_SETTLE_MS	150	/* wait per 10 deg move (measure: S5-M11) */
-#define S5_SERVO_FIRST_MS	500	/* longest wait (big moves)            */
+#define S5_SERVO_DEG_MIN	(-40)	/* scan limits, left = negative        */
+#define S5_SERVO_DEG_MAX	40
+#define S5_SERVO_SETTLE_MS	60	/* faster settling per 10 deg; verify on hardware */
+#define S5_SERVO_FIRST_MS	250	/* longest wait (big moves)            */
 #define S5_SERVO_US_MIN		700	/* hard pulse limits: protect the servo */
 #define S5_SERVO_US_MAX		2300
 
@@ -106,7 +105,7 @@
 					   results mid-way in FR8 +5/-2       */
 #define S5_SCAN_STEP_DEG	10	/* coarse step                         */
 #define S5_SCAN_FINE_DEG	3	/* fine step at the edges              */
-#define S5_SCAN_PINGS		3	/* pings per angle (median)            */
+#define S5_SCAN_PINGS		1	/* faster scan: one ping per angle, no median rejection */
 #define S5_SCAN_OBJ_MAX_CM	60	/* nothing nearer in the path = no obstacle */
 #define S5_SCAN_DEPTH_CM	15	/* returns within closest + this = same object */
 #define S5_SCAN_CORRIDOR_CM	40	/* look this far past it for side walls */

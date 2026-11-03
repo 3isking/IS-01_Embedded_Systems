@@ -26,6 +26,7 @@
 #include "drv_ultrasonic.h"
 #include "../robot_state.h"
 #include "../robot_config.h"
+#include "../subsystem1/diagnostics.h"
 
 /* Integrated robot: subsystem 5's pins must match the team pin map.
    S5_BENCH = 1 (Maker Pi Pico bench pins) skips the check, with a warning. */
@@ -51,6 +52,7 @@ IMPORT void	s5_beep(INT n);
 #include "drv_servo.h"
 LOCAL S5_SCAN	scan_buf;		/* static: keeps 230 bytes off the stack */
 LOCAL BOOL	servo_ok;
+LOCAL UW obstacle_scan_count;
 
 LOCAL void do_scan(const char *why)
 {
@@ -59,20 +61,63 @@ LOCAL void do_scan(const char *why)
 	if (!servo_ok) {
 		return;
 	}
-	tm_printf((UB*)"scan: start (%s) -- servo sweeping\n", why);
+	/* Hold motors independently of range freshness during the whole sweep.
+	 * Do not move the servo until the motor owner has published zero duty. */
+	robot_scan_begin();
+#if ROBOT_DRIVE_ENABLE && !ROBOT_ULTRASONIC_DEBUG_ONLY && !APP_TEST
+	{
+		UW requested = robot_now_ms();
+		RobotSnapshot snapshot;
+		BOOL stopped = FALSE;
+		while (robot_now_ms() - requested < S5_SCAN_STOP_TIMEOUT_MS) {
+			if (robot_snapshot(&snapshot) == E_OK &&
+			    (INT)(snapshot.motor.timestamp_ms - requested) >= 0 &&
+			    snapshot.mode == ROBOT_OBSTACLE_HOLD &&
+			    snapshot.motor.left_duty == 0 && snapshot.motor.right_duty == 0) {
+				stopped = TRUE;
+				break;
+			}
+			tk_dly_tsk(10);
+		}
+		if (!stopped) {
+			tm_printf((UB*)"scan: skipped -- motor stop acknowledgement timed out\n");
+			robot_request_stop(ROBOT_FAULT_SYSTEM);
+			robot_scan_end();
+			return;
+		}
+	}
+#endif
+	tk_dly_tsk(S5_SCAN_STOP_SETTLE_MS);
+	/* Physical work must not depend on diagnostic output or a USB host. */
 	er = scan_run(&scan_buf);
+	servo_off(); /* centred by scan_run; no servo pulses during driving */
+	robot_scan_end();
+	tm_printf((UB*)"scan: completed (%s) -- sensor centred, servo pulses off\n", why);
 	if (er == E_OK) {
 		er = scan_analyse(&scan_buf);
 		if (er == E_OK) {
 			scan_buf.side = scan_choose_side(&scan_buf);
-		} else if (er == E_NOEXS) {
-			tm_printf((UB*)"scan: nothing within %d cm in the car's path\n",
-				  S5_SCAN_OBJ_MAX_CM);
-			scan_buf.valid = 0;		/* no geometry to report */
+		} else {
+			if (er == E_NOEXS) {
+				tm_printf((UB*)"scan: nothing within %d cm in the car's path\n",
+					  S5_SCAN_OBJ_MAX_CM);
+			}
+			scan_buf.valid = 0; /* no usable geometry to report */
 		}
 	}
-	scan_print(&scan_buf);
+	++obstacle_scan_count;
+	if (scan_buf.valid) {
+		tm_printf((UB*)"WIDTH: obstacle #%u estimated width=%u cm, distance=%u cm, scan=%u ms\n",
+			  obstacle_scan_count, (UINT)scan_buf.width_cm,
+			  (UINT)scan_buf.closest_cm, scan_buf.duration_ms);
+	} else {
+		tm_printf((UB*)"WIDTH: obstacle #%u unavailable -- incomplete edges or invalid readings\n",
+			  obstacle_scan_count);
+	}
+	// scan_print(&scan_buf);
 	s5_publish_scan(&scan_buf);
+	/* Forward range remains BLOCKED until fresh centred pings clear it.
+	 * No scan side measurement is ever published as forward clearance. */
 }
 #endif
 
@@ -87,28 +132,6 @@ EXPORT S5_TIMING	s5_timing;
 
 /* IF-S5-02 data, protected by mtx_s5_range */
 LOCAL S5_RANGE	s5_range = { S5_DIST_BAD, S5_ST_INIT, S5_ERR_NONE, 0, 0 };
-
-LOCAL const char *state_str(UB st)
-{
-	switch (st) {
-	case S5_ST_CLEAR:	return "CLEAR";
-	case S5_ST_BLOCKED:	return "BLOCKED";
-	case S5_ST_FAULT:	return "FAULT";
-	default:		return "INIT";
-	}
-}
-
-LOCAL const char *err_str(UB e)
-{
-	switch (e) {
-	case S5_ERR_NO_ECHO:		return "no echo";
-	case S5_ERR_STUCK_HIGH:		return "echo stuck high";
-	case S5_ERR_OUT_OF_RANGE:	return "out of range";
-	case S5_ERR_TIMER:		return "timer";
-	case S5_ERR_GLITCH:		return "echo glitch";
-	default:			return "ok";
-	}
-}
 
 /* Driver result -> 9-bit distance code.  Exported for the unit test. */
 EXPORT UH s5_dist_code(ER er, UW dist_mm)
@@ -250,15 +273,11 @@ LOCAL void timing_report(void)
 	UW lat = s5_stop_latency_ms();
 	UW need = s5_stop_cm_needed();
 
-	tm_printf((UB*)"ultrasonic: timing  pings=%d  ping max %d us (real echo max %d us)"
-		  "  period max %d ms  valid-gap max %d ms  decide max %d us\n",
-		  s5_timing.pings, s5_timing.meas_us_max, s5_timing.meas_valid_us_max,
-		  s5_timing.period_ms_max, s5_timing.valid_gap_ms_max, s5_timing.decide_us_max);
-	tm_printf((UB*)"ultrasonic: stop budget  worst detect->stop %d ms (limit %d) %s"
-		  "  | at %d cm/s need stop >= %d cm, S5_STOP_CM=%d %s\n",
-		  lat, S5_STOP_BUDGET_MS, (lat <= S5_STOP_BUDGET_MS) ? "OK" : "TOO SLOW",
-		  S5_CALC_SPEED_CMS, need, S5_STOP_CM,
-		  (S5_STOP_CM >= need) ? "OK" : "-> INCREASE S5_STOP_CM");
+	diagnostic_send(&(RobotDiagnostic){.kind = DIAG_US_TIMING,
+		.data.value = {(W)s5_timing.pings, (W)s5_timing.meas_us_max,
+			(W)s5_timing.meas_valid_us_max, (W)s5_timing.period_ms_max,
+			(W)s5_timing.valid_gap_ms_max, (W)s5_timing.decide_us_max,
+			(W)lat, (W)need}});
 }
 
 EXPORT void us_task(INT stacd, void *exinf)
@@ -287,7 +306,9 @@ EXPORT void us_task(INT stacd, void *exinf)
 	   Select SIO LOW on this pin only; do not disable/reset shared PWM. */
 	gpio_set_val(S5_SERVO_PIN, 0);
 	gpio_set_pin(S5_SERVO_PIN, GPIO_MODE_OUT);
+#if !ROBOT_ULTRASONIC_DEBUG_ONLY && !ROBOT_STRAIGHT_TEST
 	tm_printf((UB*)"scan: disabled -- servo GP%d held LOW (no PWM)\n", S5_SERVO_PIN);
+#endif
 #endif
 	er = us_init();
 	while (er < E_OK) {
@@ -309,7 +330,10 @@ EXPORT void us_task(INT stacd, void *exinf)
 		tm_printf((UB*)"scan: servo init failed on GP%d -- scanning off\n", S5_SERVO_PIN);
 	} else {
 		servo_ok = TRUE;
-		tm_printf((UB*)"scan: servo on GP%d, sweep %d..%d deg\n",
+		/* Initial centring happens before range readiness permits driving.
+		 * Keep the output quiet thereafter except inside a stopped scan. */
+		servo_off();
+		tm_printf((UB*)"scan: servo GP%d ready, idle pulses OFF, sweep %d..%d deg\n",
 			  S5_SERVO_PIN, S5_SERVO_DEG_MIN, S5_SERVO_DEG_MAX);
 #if S5_SCAN_STARTUP
 		do_scan("startup check");
@@ -410,19 +434,23 @@ EXPORT void us_task(INT stacd, void *exinf)
 
 		/* --- 4. report the change, beep --- */
 		if (new_state != state) {
-			tm_printf((UB*)"ultrasonic: >>> %s -> %s  (filtered %d cm, raw %d, rise %d us, echo %d us, %s)\n",
-				  state_str(state), state_str(new_state), filt, code,
-				  r.rise_us, r.pulse_us, err_str(err));
+			diagnostic_send(&(RobotDiagnostic){.kind = DIAG_US_CHANGE,
+				.data.value = {state, new_state, filt, code,
+					(W)r.rise_us, (W)r.pulse_us, err}});
 			if (new_state == S5_ST_BLOCKED) {
 				s5_beep(1);
 			} else if (new_state == S5_ST_CLEAR && state == S5_ST_BLOCKED) {
 				s5_beep(2);
 			}
 			state = new_state;
-#if S5_USE_SCAN && S5_SCAN_ON_BLOCK
+#if S5_USE_SCAN && S5_SCAN_ON_BLOCK && !ROBOT_MOTION_TEST
 			if (state == S5_ST_BLOCKED) {
 				/* flg_obstacle stays BLOCKED during the scan (safe) */
 				do_scan("obstacle");
+				/* Never mix off-axis/old forward samples with post-scan data. */
+				win_n = 0;
+				win_i = 0;
+				clear_run = 0;
 				tk_get_tim(&now);
 				last_valid_ms = now.lo;	/* scan time is not a sensor gap */
 				skip_period = TRUE;	/* nor a slow ping (A15 stats) */
@@ -435,16 +463,27 @@ EXPORT void us_task(INT stacd, void *exinf)
 		if (er == US_OK) {
 			s5_last_mm = r.dist_mm;
 			s5_ok_count++;
-			/* Routine readings stay in telemetry; no per-ping console dump. */
+			err_run = 0;
+			if (state != S5_ST_CLEAR && clear_run > 0) {
+				/* show every reading of the BLOCKED -> CLEAR count */
+				print_div = 0;
+				diagnostic_send(&(RobotDiagnostic){.kind = DIAG_US_SAMPLE,
+					.data.value = {(W)r.dist_mm, filt, state, (W)r.rise_us,
+						(W)r.pulse_us, (W)clear_run}});
+			} else if (++print_div >= 5) {	/* 2 lines per second */
+				print_div = 0;
+				diagnostic_send(&(RobotDiagnostic){.kind = DIAG_US_SAMPLE,
+					.data.value = {(W)r.dist_mm, filt, state, (W)r.rise_us,
+						(W)r.pulse_us, (W)clear_run}});
+			}
 		} else {
 			s5_err_count++;
-			/* Print only a changed error; state transitions are logged above. */
-			if (er != last_er) {
-				tm_printf((UB*)"ultrasonic: %s %s  (Trig=GP%d Echo=GP%d, echo pin=%d, rise=%d us pulse=%d us, ok=%d err=%d)\n",
-					  (code == S5_DIST_NONE) ? "INFO" : "ERROR",
-					  us_err_str(er), S5_US_TRIG_PIN, S5_US_ECHO_PIN,
-					  gpio_get_val(S5_US_ECHO_PIN), r.rise_us, r.pulse_us,
-					  s5_ok_count, s5_err_count);
+			/* when the error starts, then once per second */
+			if (er != last_er || ++err_run >= 1000 / S5_US_PERIOD_MS) {
+				diagnostic_send(&(RobotDiagnostic){.kind = DIAG_US_ERROR,
+					.data.value = {er, code, gpio_get_val(S5_US_ECHO_PIN),
+						(W)r.rise_us, (W)r.pulse_us, (W)s5_ok_count, (W)s5_err_count}});
+				err_run = 0;
 			}
 		}
 		last_er = er;

@@ -43,7 +43,10 @@ typedef struct {
     int32_t distance_mm; /* only meaningful when measured_valid */
     int16_t speed_mm_s;
     int8_t left_duty, right_duty;
-    bool measured_valid; /* false until encoder capture + calibration exists */
+    int32_t left_count, right_count; /* x4, positive vehicle-forward */
+    int32_t heading_mdeg; /* encoder yaw estimate; positive counterclockwise */
+    uint32_t left_encoder_invalid, right_encoder_invalid;
+    bool measured_valid; /* both encoders initialised, no lost/ambiguous edges */
 } RobotMotor;
 
 typedef struct {
