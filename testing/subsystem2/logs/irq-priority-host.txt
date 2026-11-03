@@ -1,0 +1,30 @@
+All robot integration policy tests passed.
+Line classifier equivalence passed (full ADC sweeps, both polarities, truncation, faults).
+Barcode sensor tests passed (sensitivity, hysteresis, weak peaks/gaps, noise, polarity).
+Code 39 tests passed at 2000 us sampling (captured scans, full alphabet/bias, framed F, rejection guards).
+Code 39 tests passed at 5000 us sampling (captured scans, full alphabet/bias, framed F, rejection guards).
+Ultrasonic bypass tests passed (startup, stop flags, obstacle hold, recovery, real telemetry).
+Ultrasonic bypass tests passed (startup, stop flags, obstacle hold, recovery, real telemetry).
+Sensor stop flag / recovery integration tests passed.
+Sensor stop flag / recovery integration tests passed.
+Echo capture regression tests passed.
+Straight-only control tests passed (no line, startup, block, clear, stale, recovery, fault, disarm).
+Quadrature decoder tests passed (x4, reverse, captured phases, ambiguous edge rejection).
+Encoder integration passed (shared IRQ, x4, late-edge race, genuine faults, first-fault capture).
+Powered-test policy passed (button, targets, settling, turn, one-shot, faults, stalls, timeout).
+Encoder motor control passed (trim, steering ratios, pivots, stops, stall, direction, target conversion).
+Telemetry pipeline passed (prepared JSON, latest status, overload, transitions, timestamps).
+Diagnostic queues passed (no producer formatting, bounded overflow, result isolation).
+MQTT budget passed (no formatting, bounded bursts, backpressure, retained event, time/byte caps).
+Console records passed (one enqueue, CRLF, bounded truncation, reentrancy, sprintf).
+USB ring passed (whole-record overflow, bounded copy/drain, wrap, interrupt restoration).
+USB IRQ passed (NVIC below GPIO, re-enable, unrelated IRQ isolation, timing/wrap).
+Barcode threshold equivalence passed (all contrasts, polarities, truncation, ADC sweeps).
+Telemetry JSON bound OK (418 <= 448 bytes).
+Event JSON bound OK (67 <= 128 bytes).
+All IMU-only terrain tests passed. (reference=0 cdeg)
+All IMU-only terrain tests passed. (reference=1000 cdeg)
+All IMU-only terrain tests passed. (reference=125 cdeg)
+Preset IMU-only calibration passed (rest, 10/23 mm logs, interpolation, noise, startup/recovery).
+IMU-only ramp reporting passed (peaks, faults, late-connection diagnostics/rate limits, no motor input).
+IMU driver tests passed (D/DLHC-compatible detection, scaling, diagnostics, faults/reconnect).

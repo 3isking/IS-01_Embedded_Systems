@@ -21,9 +21,9 @@
  * --------------------------------------------------------------------- */
 
 /* ---------------------------------------------------------------------
- *  Task priorities: 1 is the highest; the kernel's USB console (3) and
- *  WiFi (4) tasks sit above every application task.  Each subsystem
- *  has its own band (TEAM.md section 4), defined in its own header.
+ *  Task priorities: 1 is the highest. Motor/sensors use 12..18; optional
+ *  USB (20), WiFi (21), status/JSON (24) and diagnostic output (25) run
+ *  below acquisition. See TEAM.md section 4 for priorities and ownership.
  * --------------------------------------------------------------------- */
 #define TASK_STACK_SIZE		2048	/* bytes; tm_printf needs ~1 KB */
 

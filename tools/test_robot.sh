@@ -10,6 +10,10 @@ trap 'rm -rf "$work"' EXIT
     "$root/app_program/robot_control.c" -o "$work/test_robot"
 "$work/test_robot"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
+    "$root/testing/integration/test_line_classify.c" \
+    "$root/app_program/robot_control.c" -o "$work/test_line_classify"
+"$work/test_line_classify"
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
     "$root/testing/integration/test_barcode_sensor.c" -o "$work/test_barcode_sensor"
 "$work/test_barcode_sensor"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
@@ -21,11 +25,14 @@ trap 'rm -rf "$work"' EXIT
     "$root/testing/integration/test_code39.c" -o "$work/test_code39_5ms"
 "$work/test_code39_5ms"
 for ultrasonic_stop in 0 1; do
-    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
-        -DROBOT_STRAIGHT_TEST=0 -DROBOT_ULTRASONIC_STOP_ENABLE="$ultrasonic_stop" \
-        "$root/testing/integration/test_sensor_stop.c" \
-        "$root/app_program/robot_control.c" -o "$work/test_sensor_stop"
-    "$work/test_sensor_stop"
+    for smp in 0 1; do
+        "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
+            -I"$root/testing/host" -DTK_SUPPORT_SMP="$smp" \
+            -DROBOT_STRAIGHT_TEST=0 -DROBOT_ULTRASONIC_STOP_ENABLE="$ultrasonic_stop" \
+            "$root/testing/integration/test_sensor_stop.c" \
+            "$root/app_program/robot_control.c" -o "$work/test_sensor_stop"
+        "$work/test_sensor_stop"
+    done
 done
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror \
     "$root/testing/subsystem5/test_echo_capture.c" -o "$work/test_echo"
@@ -54,17 +61,61 @@ done
     "$root/app_program/subsystem2/encoder_motor_control.c" -o "$work/test_encoder_motor"
 "$work/test_encoder_motor"
 
+# Real motor task: encoder bypass must preserve unrelated stops and TEST inhibit.
+for feedback in 0 1; do
+    for app_test in 0 1; do
+        "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/testing/host" \
+            -DAPP_TEST="$app_test" -DROBOT_ENCODER_FEEDBACK_ENABLE="$feedback" \
+            "$root/testing/subsystem2/test_motor_encoder_bypass.c" \
+            "$root/app_program/subsystem2/encoder_motor_control.c" \
+            "$root/app_program/robot_control.c" "$root/app_program/runtime_stats.c" \
+            -o "$work/test_motor_encoder_bypass"
+        "$work/test_motor_encoder_bypass"
+    done
+done
+
+# Lightweight telemetry: real producers/consumers with nonblocking kernel stubs.
+for test in telemetry_pipeline diagnostics mqtt_budget; do
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/testing/host" \
+        "$root/testing/integration/test_${test}.c" \
+        "$root/app_program/runtime_stats.c" -o "$work/test_${test}"
+    "$work/test_${test}"
+done
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Wno-pointer-to-int-cast \
+    -DTM_CONSOLE_USB_CDC=1 -DTM_CONSOLE_UART=0 \
+    -I"$root/testing/host" -I"$root/config" \
+    "$root/testing/integration/test_console_record.c" -o "$work/test_console_record"
+"$work/test_console_record"
+for test in usb_ring usb_irq; do
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror \
+        -DTM_CONSOLE_USB_CDC=1 -I"$root/testing/host" \
+        "$root/testing/integration/test_${test}.c" -o "$work/test_${test}"
+    "$work/test_${test}"
+done
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror \
+    "$root/testing/integration/test_barcode_thresholds.c" -o "$work/test_barcode_thresholds"
+"$work/test_barcode_thresholds"
+
 # tm_sprintf has no length limit: prove the worst-case status JSON fits.
 python3 - "$root" <<'PY'
-import re, sys
+import json, re, sys
 root = sys.argv[1]
 src = open(f"{root}/app_program/subsystem1/telemetry.c").read()
 hdr = open(f"{root}/app_program/subsystem1/telemetry_net.h").read()
-block = re.search(r'return tm_sprintf\(\(UB\*\)buf, \(const UB\*\)\n((?:\s*".*"\n)+)', src).group(1)
+block = re.search(r'static int prepare_status_json.*?return tm_sprintf\(\(UB\*\)buf,\s*\(const UB\*\)\s*((?:"(?:[^"\\]|\\.)*"\s*)+),', src, re.S).group(1)
+# Include the final format literal ending in a comma, not only quote-newline lines.
 fmt = ''.join(re.findall(r'"((?:[^"\\]|\\.)*)"', block)).replace('\\"', '"')
-worst = len(re.sub(r'%d', '-2147483648', re.sub(r'%u', '4294967295', fmt))) + 1
+rendered = re.sub(r'%d', '-2147483648', re.sub(r'%u', '4294967295', fmt))
+json.loads(rendered)  # a truncated format-block match must not count as a proof
+worst = len(rendered) + 1
 limit = int(re.search(r'#define TELEM_JSON_MAX (\d+)', hdr).group(1))
 assert worst <= limit, f"status JSON worst case {worst} > TELEM_JSON_MAX {limit}"
 print(f"Telemetry JSON bound OK ({worst} <= {limit} bytes).")
+event = re.search(r'static int prepare_event_json.*?return tm_sprintf.*?\(const UB\*\)"((?:[^"\\]|\\.)*)",', src, re.S).group(1)
+event = event.replace('\\"', '"')
+event_worst = len(re.sub(r'%s', 'xxxxxxxx', re.sub(r'%d', '-2147483648', re.sub(r'%u', '4294967295', event)))) + 1
+event_limit = int(re.search(r'#define TELEM_EVENT_JSON_MAX (\d+)', hdr).group(1))
+assert event_worst <= event_limit, f"event JSON {event_worst} > {event_limit}"
+print(f"Event JSON bound OK ({event_worst} <= {event_limit} bytes).")
 PY
 bash "$root/tools/test_terrain.sh"

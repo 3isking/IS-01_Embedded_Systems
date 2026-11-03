@@ -279,6 +279,21 @@ int main(void)
             assert(fitted_narrow == 100000 && fitted_bias == applied);
         }
     }
+    /* Exhaust all 512 nine-bit patterns against the canonical alphabet,
+     * including unknown patterns before, between and after valid entries. */
+    for (unsigned pattern = 0; pattern < 512; ++pattern) {
+        char expected = 0;
+        for (unsigned i = 0; i < sizeof(patterns) / sizeof(patterns[0]); ++i)
+            if (patterns[i] == pattern) expected = alphabet[i];
+        uint32_t ideal[9];
+        for (unsigned i = 0; i < 9; ++i)
+            ideal[i] = pattern & (1u << (8 - i)) ? 60000 : 20000;
+        uint32_t fitted_narrow = UINT32_MAX;
+        int32_t fitted_bias = INT32_MAX;
+        assert(code39_character_fit(ideal, &fitted_narrow, &fitted_bias) == expected);
+        if (expected) assert(fitted_narrow == 20000 && fitted_bias == 0);
+        else assert(fitted_narrow == UINT32_MAX && fitted_bias == INT32_MAX);
+    }
     uint32_t invalid[9];
     biased_runs(invalid, 0x1a0, 40000); /* three wide runs, but no such character */
     assert(code39_character(invalid, &narrow) == 0);

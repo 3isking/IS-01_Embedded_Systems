@@ -3,8 +3,12 @@
 #include "telemetry_net.h"
 #include "../robot_state.h"
 #include "../robot_config.h"
+#include "../runtime_stats.h"
 #include "../subsystem4/drv_lsm303d.h"
 #include "../subsystem4/terrain_config.h"
+#if TK_SUPPORT_SMP
+#include <tk/smp.h>
+#endif
 
 #define TELEM_EVT_SLOTS 32u
 
@@ -22,8 +26,21 @@ typedef struct {
 } T_RAMP_REPORT;
 
 LOCAL ID mbf_telem, mbf_barcode_debug, mbf_ramp;
+LOCAL ID mbf_status_packet, mbf_event_packet;
+LOCAL volatile int network_connected;
+/* Network task alone owns this counter; no producer-side cross-core RMW. */
+LOCAL volatile UW publish_errors;
 LOCAL volatile UW barcode_debug_dropped, ramp_reports_dropped;
 LOCAL volatile UW dropped, sequence;
+
+static void drop_event(void)
+{
+#if TK_SUPPORT_SMP
+    atomic_inc((UW *)&dropped); /* only the rare overflow path */
+#else
+    ++dropped;
+#endif
+}
 
 EXPORT ER telemetry_init(void)
 {
@@ -40,7 +57,15 @@ EXPORT ER telemetry_init(void)
     cmbf.maxmsz = sizeof(T_RAMP_REPORT);
     cmbf.bufsz = 8u * ((sizeof(T_RAMP_REPORT) + 3u) / 4u * 4u + 4u);
     mbf_ramp = tk_cre_mbf(&cmbf);
-    return mbf_ramp < E_OK ? mbf_ramp : E_OK;
+    if (mbf_ramp < E_OK) return mbf_ramp;
+    cmbf.maxmsz = TELEM_JSON_MAX;
+    cmbf.bufsz = TELEM_JSON_MAX + 4u; /* one replaceable status, never a backlog */
+    mbf_status_packet = tk_cre_mbf(&cmbf);
+    if (mbf_status_packet < E_OK) return mbf_status_packet;
+    cmbf.maxmsz = TELEM_EVENT_JSON_MAX;
+    cmbf.bufsz = 8u * (TELEM_EVENT_JSON_MAX + 4u);
+    mbf_event_packet = tk_cre_mbf(&cmbf);
+    return mbf_event_packet < E_OK ? mbf_event_packet : E_OK;
 }
 
 static void ramp_report(const T_RAMP_REPORT *report)
@@ -159,8 +184,8 @@ EXPORT void telem_barcode_debug_drain(void)
                       (UINT)(e.time_us / 1000u), code39_event_name((Code39Event)e.event),
                       e.character ? e.character : '?', (UINT)e.active, (UINT)e.count,
                       (UINT)e.length, (UINT)e.narrow_us, (INT)e.bias_us, e.text);
-            if (e.event == CODE39_COMPLETE)
-                tm_printf((UB*)"BARCODE: Code39 %s\n", e.text);
+            /* Completed text is independently queued as a priority result;
+             * debug queue overflow must not lose or duplicate that report. */
         }
     }
     UW drops = barcode_debug_dropped;
@@ -174,15 +199,16 @@ EXPORT void telem_log(UB src, UB evt, H value)
 {
     T_TELEM_EVT e = {robot_now_ms(), src, evt, value};
     if (mbf_telem <= 0 || tk_snd_mbf(mbf_telem, &e, sizeof(e), TMO_POL) != E_OK)
-        dropped++;
+        drop_event();
 }
 
 EXPORT void telem_net_connected(int connected)
 {
-    robot_network_status(connected ? TRUE : FALSE);
+    connected = connected != 0;
+    network_connected = connected; /* single network owner; scalar hand-over */
 }
 
-EXPORT int telem_net_status_json(char *buf, int max)
+static int prepare_status_json(char *buf, int max)
 {
     RobotSnapshot s;
     if (max < TELEM_JSON_MAX || robot_snapshot(&s) != E_OK) return 0;
@@ -195,7 +221,7 @@ EXPORT int telem_net_status_json(char *buf, int max)
         "\"range\":{\"cm\":%u,\"st\":%u,\"age\":%u},"
         "\"duty\":[%d,%d],\"odo\":{\"valid\":%u,\"mm\":%d,\"mm_s\":%d},"
         "\"hump\":{\"st\":%u,\"flags\":%u,\"pitch\":%d,\"h\":%u,\"peak\":%u,\"max\":%u},"
-        "\"ctl\":{\"gap_max\":%u,\"miss\":%u},\"drop\":%u}",
+        "\"ctl\":{\"gap_max\":%u,\"miss\":%u,\"encoder_fb\":%u},\"drop\":%u}",
         (UINT)sequence++, (UINT)now, (UINT)s.mode, (UINT)s.faults, (UINT)s.stop_latched,
         (UINT)s.line.state, (INT)s.line.error, (UINT)(now - s.line.timestamp_ms),
         (UINT)s.range.distance_cm, (UINT)s.range.state, (UINT)(now - s.range.timestamp_ms),
@@ -203,14 +229,15 @@ EXPORT int telem_net_status_json(char *buf, int max)
         (INT)s.motor.distance_mm, (INT)s.motor.speed_mm_s,
         (UINT)s.terrain.state, (UINT)s.terrain.flags, (INT)s.terrain.pitch_cdeg,
         (UINT)s.terrain.height_mm, (UINT)s.terrain.peak_mm, (UINT)s.terrain.max_peak_mm,
-        (UINT)s.motor_gap_max_ms, (UINT)s.motor_missed_deadlines, (UINT)dropped);
+        (UINT)s.motor_gap_max_ms, (UINT)s.motor_missed_deadlines,
+        (UINT)ROBOT_ENCODER_FEEDBACK_ENABLE, (UINT)(dropped + publish_errors));
 }
 
 LOCAL const char *const src_name[] = {"?", "motor", "ultra", "line", "barcode", "imu", "nav"};
 LOCAL const char *const evt_name[] = {"?", "obstacle", "clear", "stall", "barcode", "state", "hump"};
 #define NAME(table, i) (((UINT)(i) < sizeof(table) / sizeof((table)[0])) ? (table)[(i)] : "?")
 
-EXPORT int telem_net_event_json(char *buf, int max)
+static int prepare_event_json(char *buf, int max)
 {
     T_TELEM_EVT e;
     if (max < TELEM_JSON_MAX || mbf_telem <= 0 ||
@@ -219,3 +246,56 @@ EXPORT int telem_net_event_json(char *buf, int max)
         (const UB*)"{\"t\":%u,\"src\":\"%s\",\"evt\":\"%s\",\"v\":%d}",
         (UINT)e.time_ms, NAME(src_name, e.src), NAME(evt_name, e.evt), (INT)e.value);
 }
+
+/* Called ONLY by the low-priority status task. The network owner only copies
+ * ready packets: no state mutex, JSON formatting or raw-event draining there.
+ * Status t/age fields describe capture time, not eventual transmission time. */
+EXPORT void telem_net_prepare(void)
+{
+    static UW last_prepare;
+    static int reported_network = -1;
+    int connected = network_connected;
+    /* Only the low-priority task touches RobotState, once per transition.
+     * Retry a failed lock; also covers connection before application startup. */
+    if (reported_network != connected &&
+        robot_network_status(connected ? TRUE : FALSE) == E_OK)
+        reported_network = connected;
+    if (!connected) return;
+    UW now = robot_now_ms();
+    if (now - last_prepare < TELEM_STATUS_PERIOD_MS) return;
+    last_prepare = now;
+    UW start = in_w(TIMER_TIMERAWL);
+    runtime_begin(&runtime_telem, start, 0);
+    char buf[TELEM_JSON_MAX];
+    /* Discard the previous status before rebuilding; reuse one buffer to keep
+     * the status task's 2 KB stack bounded. Only this task produces packets. */
+    (void)tk_rcv_mbf(mbf_status_packet, buf, TMO_POL);
+    int len = prepare_status_json(buf, sizeof(buf));
+    if (len > 0 && tk_snd_mbf(mbf_status_packet, buf, len, TMO_POL) != E_OK)
+        drop_event();
+    for (unsigned n = 0; n < 4; ++n) {
+        len = prepare_event_json(buf, sizeof(buf));
+        if (len <= 0) break;
+        if (tk_snd_mbf(mbf_event_packet, buf, len, TMO_POL) != E_OK) drop_event();
+    }
+    runtime_end(&runtime_telem, start, in_w(TIMER_TIMERAWL));
+}
+
+static int take_packet(ID id, char *buf, int max, int required)
+{
+    if (id <= 0 || max < required) return 0;
+    int len = tk_rcv_mbf(id, buf, TMO_POL);
+    if (len <= 0 || len >= max) return 0;
+    buf[len] = 0;
+    return len;
+}
+EXPORT int telem_net_status_json(char *buf, int max)
+{
+    return take_packet(mbf_status_packet, buf, max, TELEM_JSON_MAX);
+}
+EXPORT int telem_net_event_json(char *buf, int max)
+{
+    return take_packet(mbf_event_packet, buf, max, TELEM_EVENT_JSON_MAX);
+}
+EXPORT void telem_net_publish_failed(void) { ++publish_errors; }
+EXPORT unsigned int telem_net_clock_us(void) { return in_w(TIMER_TIMERAWL); }

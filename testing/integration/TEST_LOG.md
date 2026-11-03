@@ -21,6 +21,7 @@ Define a test here before running it. Test IDs never change.
 | INT-H03 | temporary ultrasonic bypass versus enabled protection | FR12 / debug override | host | `bash tools/test_robot.sh` compiles both switch values | bypass ignores range for startup/hold/fault/recovery, preserves real telemetry, and retains line/motor stops; enabled mode retains normal protection |
 | INT-R07 | sensor fault auto-recovery | FR12 | manual | Secure wheels off ground; disconnect Echo, observe FAULT_STOP, reconnect with path clear and line healthy | zero duty during fault and 1 s recovery dwell; only then resumes; blocked/stale/bad input prevents resume |
 | INT-R08 | permanent fault still inhibits | FR12 | manual | Secure wheels off ground; induce motor/watchdog or system stop, then restore healthy sensor data | remains FAULT_STOP until local reset |
+| INT-H04 | lightweight telemetry isolation and exact barcode ADC thresholds | telemetry overhead / FR2, FR7, FR11, FR12 | host | `bash tools/test_robot.sh` | real formatter/ring/queues/MQTT callback pass overflow, reentrancy, timestamps, backpressure and budgets; sensor flag clears skip healthy samples and retain concurrent/retry requests; threshold equivalence passes |
 | INT-01/02 | retired with template producer/consumer/monitor | — | — | — | no longer run |
 
 *Method:* **auto** = `TEST_CHECK` in code, result printed on the console;
@@ -34,3 +35,4 @@ Add a new row for every run. Never edit or delete old rows.
 |---|---|---|---|---|---|---|
 | YYYY-MM-DD | INT-R01 | `abc1234` | | PASS / FAIL | `logs/YYYY-MM-DD_….txt` | |
 | 2026-10-26 | INT-H01 | working tree | coding assistant | PASS | `logs/robot-host.txt` | Host policy tests only; no hardware result. |
+| 2026-11-03 | INT-H01..H04 | working tree | coding assistant | PASS | `logs/lightweight-telemetry-host.txt` | Host regression suite; new telemetry tests also passed ASan/UBSan. Firmware builds: SMP=0/1 MQTT, TEST=1, and WIFI=none. No hardware/timing result; S5_BENCH=1 warning preserved. |

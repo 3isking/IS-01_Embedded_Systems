@@ -185,16 +185,21 @@ uint8_t robot_line_classify(const uint16_t raw[3], const uint16_t white[3],
      * both white = straight; black on either side = steer toward that side.
      * This layout cannot distinguish a centred line from a completely lost
      * line when both sensors see white. FOUND means a usable steering state. */
-    int value[3] = {0};
+    int value[2] = {0};
     *error = 0;
     for (unsigned i = 0; i < 2; ++i) {
         int contrast = (int)black[i] - white[i];
         if (raw[i] > 4095 || white[i] > 4095 || black[i] > 4095 ||
             (contrast > -ROBOT_MIN_IR_CONTRAST && contrast < ROBOT_MIN_IR_CONTRAST))
             return ROBOT_LINE_FAULT;
-        value[i] = ((int)raw[i] - white[i]) * 1000 / contrast;
-        if (value[i] < 0) value[i] = 0;
-        if (value[i] > 1000) value[i] = 1000;
+        int delta = (int)raw[i] - white[i];
+        if (contrast < 0) { contrast = -contrast; delta = -delta; }
+        /* Values outside calibration clamp to an endpoint anyway. Avoid the
+         * division on these common all-white/all-black samples, retaining
+         * exact integer truncation for every intermediate steering value. */
+        if (delta <= 0) value[i] = 0;
+        else if (delta >= contrast) value[i] = 1000;
+        else value[i] = delta * 1000 / contrast;
     }
     bool left_black = value[0] >= 600;
     bool right_black = value[1] >= 600;

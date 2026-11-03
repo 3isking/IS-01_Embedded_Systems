@@ -20,6 +20,18 @@
  * encoder feedback; distance/angle and feedback tuning live in motor_config.h. */
 #define ROBOT_MOTION_TEST 0
 #define ROBOT_DRIVE_ENABLE 1
+/* Encoder feedback restored: 1 enables sync trim and invalid-feedback,
+ * stall and wrong-direction stops. 0 is a temporary open-loop bypass only;
+ * it does not repair faulty encoders. TEST=1 always inhibits PWM. */
+#ifndef ROBOT_ENCODER_FEEDBACK_ENABLE
+#define ROBOT_ENCODER_FEEDBACK_ENABLE 1
+#endif
+#if ROBOT_ENCODER_FEEDBACK_ENABLE != 0 && ROBOT_ENCODER_FEEDBACK_ENABLE != 1
+#error "ROBOT_ENCODER_FEEDBACK_ENABLE must be 0 or 1"
+#endif
+#if ROBOT_MOTION_TEST && !ROBOT_ENCODER_FEEDBACK_ENABLE
+#error "Distance/angle motion test requires encoder feedback; restore ROBOT_ENCODER_FEEDBACK_ENABLE=1"
+#endif
 /* TEMPORARY TEST BYPASS: 0 logs range but disables ALL ultrasonic motion
  * inhibits (startup, obstacle, stale data and faults). Restore 1 to protect
  * against obstacles. Other sensor/motor/system protections stay enabled. */

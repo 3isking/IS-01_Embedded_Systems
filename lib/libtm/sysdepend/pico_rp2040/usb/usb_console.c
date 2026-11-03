@@ -31,7 +31,8 @@ IMPORT void	tm_tusb_write_char(char value);
 IMPORT void	tm_tusb_write_flush(void);
 IMPORT void	tm_tusb_discard_input(void);
 
-#define USB_TASK_PRIORITY	3
+/* Acquisition (14/16) and terrain (18) preempt optional console draining. */
+#define USB_TASK_PRIORITY	20
 #if TK_SUPPORT_SMP
 #define USB_TASK_STACK		4096
 #else
@@ -41,6 +42,8 @@ IMPORT void	tm_tusb_discard_input(void);
 #define USB_TX_SIZE		4096U
 #define USB_TX_MASK		(USB_TX_SIZE - 1U)
 #define USB_TX_CHUNK		64U
+#define USB_TX_MAX_RECORD	512U
+#define USB_TX_SERVICE_BYTES	256U
 
 LOCAL UB		tx_buffer[USB_TX_SIZE];
 LOCAL volatile UW	tx_head;
@@ -78,6 +81,8 @@ LOCAL void tx_lock_leave(UINT intsts)
 /* Bytes discarded because the ring was full.  Exposed so a test can assert
    that a run produced no loss rather than assuming it. */
 EXPORT volatile UW	tm_usb_dropped;
+EXPORT volatile UW	tm_usb_records_dropped;
+EXPORT volatile UW	tm_usb_enqueue_max_us; /* lock wait + bounded ring copy */
 
 /*
  * Link state, for diagnostics that cannot rely on the console itself:
@@ -139,7 +144,7 @@ IMPORT volatile W	tm_usb_service_tskid;
 
 LOCAL void usb_service_task(INT stacd, void *exinf)
 {
-	unsigned	available;
+	unsigned	available, budget;
 	UB		chunk[USB_TX_CHUNK];
 	UW		count;
 	UINT		intsts;
@@ -177,10 +182,11 @@ LOCAL void usb_service_task(INT stacd, void *exinf)
 		   it never waits. */
 		if(tm_tusb_mounted()) {
 			available = tm_tusb_write_available();
-			while(available > 0) {
+			budget = USB_TX_SERVICE_BYTES;
+			while(available > 0 && budget > 0) {
 				count = 0;
 				tx_lock_enter(&intsts);
-				while(count < USB_TX_CHUNK && count < available &&
+				while(count < USB_TX_CHUNK && count < available && count < budget &&
 				      tx_tail != tx_head) {
 					chunk[count++] = tx_buffer[tx_tail];
 					tx_tail = (tx_tail + 1U) & USB_TX_MASK;
@@ -192,6 +198,7 @@ LOCAL void usb_service_task(INT stacd, void *exinf)
 					tm_tusb_write_char((char)chunk[i]);
 				}
 				available -= count;
+				budget -= count;
 			}
 			tm_tusb_write_flush();
 		}
@@ -267,20 +274,25 @@ EXPORT ER tm_usb_console_start(void)
  */
 EXPORT void tm_usb_console_put(const UB *buf, INT size)
 {
-	UW	next;
-	UINT	intsts;
-
+	UINT intsts;
+	UW start, elapsed, free_bytes;
+	if (size <= 0) return;
+	start = in_w(TIMER_TIMERAWL);
 	tx_lock_enter(&intsts);
-	while(size-- > 0) {
-		next = (tx_head + 1U) & USB_TX_MASK;
-		if(next == tx_tail) {		/* full: drop, and count it */
-			tm_usb_dropped++;
-			buf++;
-			continue;
+	free_bytes = (tx_tail - tx_head - 1U) & USB_TX_MASK;
+	/* Whole-record admission: no corrupted half-lines when the host stalls.
+	 * Cap copy length so interrupt latency cannot grow with caller payload. */
+	if ((UW)size > USB_TX_MAX_RECORD || (UW)size > free_bytes) {
+		tm_usb_dropped += (UW)size;
+		tm_usb_records_dropped++;
+	} else {
+		while (size-- > 0) {
+			tx_buffer[tx_head] = *buf++;
+			tx_head = (tx_head + 1U) & USB_TX_MASK;
 		}
-		tx_buffer[tx_head] = *buf++;
-		tx_head = next;
 	}
+	elapsed = in_w(TIMER_TIMERAWL) - start;
+	if (elapsed > tm_usb_enqueue_max_us) tm_usb_enqueue_max_us = elapsed;
 	tx_lock_leave(intsts);
 }
 

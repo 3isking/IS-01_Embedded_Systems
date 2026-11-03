@@ -2,6 +2,7 @@
  * It never starts fake travel or commands PWM. See terrain_config.h for the
  * 1 cm reference tilt; ID-gated D/DLHC-compatible detection has bus diagnostics. */
 #include "../robot_state.h"
+#include "../runtime_stats.h"
 #include "drv_lsm303d.h"
 #include "terrain_io.h"
 #include "terrain_config.h"
@@ -17,6 +18,8 @@ static void terrain_task(INT stacd, void *exinf)
     bool sensor_ready = false;
     uint32_t sensor_since = robot_now_ms() - 1000;
     for (;;) {
+        UW work_start = in_w(TIMER_TIMERAWL);
+        runtime_begin(&runtime_terrain, work_start, S4_SAMPLE_MS * 1000u);
         UW start = robot_now_ms();
         TerrainAccel accel = {0};
 
@@ -37,6 +40,7 @@ static void terrain_task(INT stacd, void *exinf)
 #endif
         lsm303d_get_diagnostics(&terrain.output.sensor);
         terrain_write_telemetry(&terrain.output);
+        runtime_end(&runtime_terrain, work_start, in_w(TIMER_TIMERAWL));
         robot_wait_period(start, S4_SAMPLE_MS, FALSE);
     }
 }

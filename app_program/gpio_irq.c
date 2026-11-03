@@ -7,11 +7,12 @@ static UINT handler_count;
 
 static void gpio_dispatch(UINT intno)
 {
-    /* Echo first, encoders second. Two bounded handlers; no waits in ISR. */
+    /* Capture-only encoders first: Echo's tk_set_flg may wait on the SMP
+     * kernel lock. Drain encoder edges before any such kernel operations. */
     for (UINT i = 0; i < handler_count; ++i) handlers[i](intno);
 }
 
-ER app_gpio_irq_register(AppGpioHandler handler)
+static ER register_handler(AppGpioHandler handler, BOOL capture_first)
 {
     if (!handler || in_w(SIO_CPUID_ADDR) != 0) return E_PAR;
     for (UINT i = 0; i < handler_count; ++i)
@@ -26,8 +27,27 @@ ER app_gpio_irq_register(AppGpioHandler handler)
     }
     UINT intsts;
     DI(intsts);
-    handlers[handler_count++] = handler;
+    if (capture_first) {
+        for (UINT i = handler_count; i > 0; --i) handlers[i] = handlers[i - 1];
+        handlers[0] = handler;
+    } else handlers[handler_count] = handler;
+    ++handler_count;
     EI(intsts);
-    EnableInt(GPIO_IRQ, 2); /* all sources routed to physical core 0 */
+    EnableInt(GPIO_IRQ, 2); /* higher priority than USB (3), physical core 0 */
     return E_OK;
+}
+
+ER app_gpio_irq_register(AppGpioHandler handler)
+{
+    return register_handler(handler, FALSE);
+}
+ER app_gpio_irq_register_capture(AppGpioHandler handler)
+{
+    return register_handler(handler, TRUE);
+}
+UINT app_gpio_irq_priority(void)
+{
+    /* NVIC PPB registers require 32-bit reads too, not just word writes. */
+    UW priorities = in_w(NVIC_IPR((GPIO_IRQ / 4u) * 4u));
+    return (priorities >> ((GPIO_IRQ % 4u) * 8u + 6u)) & 3u;
 }

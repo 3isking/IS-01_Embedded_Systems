@@ -20,6 +20,23 @@ int main(void)
         for (unsigned j = 0; j < 4; ++j)
             assert(encoder_decode_step(i, j) == -encoder_decode_step(j, i));
     }
-    puts("Quadrature decoder tests passed (x4, reverse, stationary, invalid transitions).");
+    /* Every previous state and possible pair of latched edge flags. */
+    for (unsigned previous = 0; previous < 4; ++previous)
+        for (unsigned a = 0; a < 4; ++a)
+            for (unsigned b = 0; b < 4; ++b) {
+                unsigned next = 99;
+                unsigned causes = encoder_capture_phase(previous, a, b, &next);
+                assert(next < 4);
+                assert(!!(causes & ENCODER_CAPTURE_BOTH_A) == (a == 3));
+                assert(!!(causes & ENCODER_CAPTURE_BOTH_B) == (b == 3));
+                assert(!!(causes & ENCODER_CAPTURE_PHASE_JUMP) == ((previous ^ next) == 3));
+                if (a == 1) assert(!(next & 2));
+                if (a == 2) assert(next & 2);
+                if (b == 1) assert(!(next & 1));
+                if (b == 2) assert(next & 1);
+                if (!a) assert((next & 2) == (previous & 2));
+                if (!b) assert((next & 1) == (previous & 1));
+            }
+    puts("Quadrature decoder tests passed (x4, reverse, captured phases, ambiguous edge rejection).");
     return 0;
 }

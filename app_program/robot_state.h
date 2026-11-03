@@ -19,5 +19,5 @@ ER robot_publish_line(const RobotLine *line);
 ER robot_publish_range(const RobotRange *range);
 ER robot_publish_terrain(const TerrainTelemetry *terrain);
 ER robot_publish_motor(const RobotMotor *motor, UB mode, UW max_gap, UW misses);
-void robot_network_status(BOOL connected); /* network owns ONLY its fault bit */
+ER robot_network_status(BOOL connected); /* telemetry owns ONLY network fault bit */
 #endif

@@ -1,5 +1,8 @@
 #include "subsystem1.h"
 #include "telemetry.h"
+#include "telemetry_net.h"
+#include "../runtime_stats.h"
+#include "../gpio_irq.h"
 #include "../robot_state.h"
 #include "../robot_config.h"
 #include "../subsystem4/terrain_config.h"
@@ -8,6 +11,10 @@
 #endif
 #if TM_WIFI_CYW43
 #include "cyw43_utk.h"
+#endif
+#if TM_CONSOLE_USB_CDC
+IMPORT volatile UW tm_usb_enqueue_max_us, tm_usb_records_dropped, tm_usb_dropped;
+IMPORT volatile UW tm_usb_irq_max_us, tm_usb_irq_priority;
 #endif
 
 #if TM_WIFI_CYW43
@@ -36,7 +43,7 @@ static void nav_status_task(INT stacd, void *exinf)
     };
     static const char *const lines[] = {"INIT", "FOUND", "LOST", "BOTH_BLACK", "FAULT"};
     static const char *const ranges[] = {"INIT", "CLEAR", "BLOCKED", "FAULT"};
-    tm_printf((UB*)"FIRMWARE: ROOT barcode-debug-v6 sensitive-scan built %s %s debug=%u sample=%u ms\n",
+    tm_printf((UB*)"FIRMWARE: lightweight-telemetry-v5 encoder-bypass-option built %s %s debug=%u sample=%u ms\n",
               __DATE__, __TIME__, (UINT)ROBOT_BARCODE_DEBUG, (UINT)ROBOT_LINE_PERIOD_MS);
     tm_printf((UB*)"DRIVE: slow profile cruise=%u steer_trim=%u sharp=%u boost=%u (PWM percent)\n",
               (UINT)ROBOT_BASE_DUTY, (UINT)ROBOT_STEER_DUTY,
@@ -60,8 +67,22 @@ static void nav_status_task(INT stacd, void *exinf)
               (UINT)TERRAIN_CALIBRATION_TILT_CDEG, (UINT)TERRAIN_SECOND_HEIGHT_MM,
               (UINT)TERRAIN_SECOND_CALIBRATION_TILT_CDEG);
 #endif
-    UW last_nav = robot_now_ms() - 1000u;
+    UW last_nav = robot_now_ms() - 1000u, last_timing = robot_now_ms();
     for (;;) {
+        telem_net_prepare(); /* bounded 5 Hz preparation, before serial work */
+        if (robot_now_ms() - last_timing >= 5000u) {
+            last_timing = robot_now_ms();
+            tm_printf((UB*)"TIMING us: gap_max line=%u motor=%u imu=%u | work_max line=%u motor=%u imu=%u json=%u publish=%u | late line=%u motor=%u imu=%u\n",
+                runtime_line.gap_max_us, runtime_motor.gap_max_us, runtime_terrain.gap_max_us,
+                runtime_line.work_max_us, runtime_motor.work_max_us, runtime_terrain.work_max_us,
+                runtime_telem.work_max_us, runtime_publish.work_max_us,
+                runtime_line.late, runtime_motor.late, runtime_terrain.late);
+#if TM_CONSOLE_USB_CDC
+            tm_printf((UB*)"OUTPUT: usb_enqueue_max=%u us usb_irq_max=%u us usb_irq_pri=%u gpio_irq_pri=%u dropped=%u records/%u bytes\n",
+                tm_usb_enqueue_max_us, tm_usb_irq_max_us, tm_usb_irq_priority,
+                app_gpio_irq_priority(), tm_usb_records_dropped, tm_usb_dropped);
+#endif
+        }
         telem_ramp_drain(); // One concise result per ramp; verbose IMU stays off.
 #if ROBOT_BARCODE_DEBUG
         telem_barcode_debug_drain();
@@ -129,8 +150,9 @@ static void nav_status_task(INT stacd, void *exinf)
                           now - s.range.timestamp_ms > ROBOT_RANGE_MAX_AGE_MS)) wait = "US_NOT_READY";
                 else wait = "DWELL";
             }
-            tm_printf((UB*)"NAV: drive=%u test=%u mode=%s wait=%s duty=%d/%d stop=%u [motor=%u line=%u range=%u system=%u] faults=%u\n",
-                      (UINT)(ROBOT_DRIVE_ENABLE && !APP_TEST), (UINT)APP_TEST, mode, wait,
+            tm_printf((UB*)"NAV: drive=%u test=%u encoder_fb=%u mode=%s wait=%s duty=%d/%d stop=%u [motor=%u line=%u range=%u system=%u] faults=%u\n",
+                      (UINT)(ROBOT_DRIVE_ENABLE && !APP_TEST), (UINT)APP_TEST,
+                      (UINT)ROBOT_ENCODER_FEEDBACK_ENABLE, mode, wait,
                       (INT)s.motor.left_duty, (INT)s.motor.right_duty, (UINT)s.stop_latched,
                       (UINT)!!(s.stop_latched & ROBOT_FAULT_MOTOR),
                       (UINT)!!(s.stop_latched & ROBOT_FAULT_LINE),

@@ -2,6 +2,8 @@
 #include "../robot_state.h"
 #include "../robot_config.h"
 #include "../subsystem1/telemetry.h"
+#include "../subsystem1/diagnostics.h"
+#include "../runtime_stats.h"
 #include "drv_encoder.h"
 #include "encoder_odometry.h"
 #include "motion_test.h"
@@ -17,7 +19,7 @@ void motor_task(INT stacd, void *exinf)
     RobotControl control = {0};
     MotionTest motion_test = {0};
     EncoderMotorControl encoder_control = {0};
-    UINT last_test_phase = 255;
+    UINT last_test_phase = 255, reported_encoder_faults = 0;
     if (ROBOT_MOTION_TEST) {
         gpio_set_pin(ROBOT_CAL_BUTTON_PIN, GPIO_MODE_IN);
         clr_w(GPIO(ROBOT_CAL_BUTTON_PIN), GPIO_PDE);
@@ -35,7 +37,12 @@ void motor_task(INT stacd, void *exinf)
     }
     robot_set_motor_task(tk_get_tid());
     motor_stop();
+#if !ROBOT_ENCODER_FEEDBACK_ENABLE
+    diagnostic_send(&(RobotDiagnostic){.kind = DIAG_ENCODER_BYPASS});
+#endif
     for (;;) {
+        UW work_start = in_w(TIMER_TIMERAWL);
+        runtime_begin(&runtime_motor, work_start, ROBOT_MOTOR_PERIOD_MS * 1000u);
         UW now = robot_now_ms(), gap = now - last;
         last = now;
         if (gap > max_gap) max_gap = gap;
@@ -45,6 +52,18 @@ void motor_task(INT stacd, void *exinf)
 
         EncoderReading enc;
         encoder_read(&enc);
+        if (enc.left_invalid || enc.right_invalid) {
+            for (unsigned wheel = 0; wheel < 2; ++wheel) {
+                UW bad = wheel ? enc.right_invalid : enc.left_invalid;
+                if (!bad || (reported_encoder_faults & (1u << wheel))) continue;
+                EncoderCaptureFault f;
+                if (!encoder_capture_fault(wheel, &f)) continue;
+                if (diagnostic_send(&(RobotDiagnostic){.kind = DIAG_ENCODER_CAPTURE,
+                    .data.value = {(W)wheel, (W)f.timestamp_us, (W)f.previous_phase,
+                        (W)f.captured_phase, (W)f.causes, (W)f.edge_bits, f.count_before}}))
+                    reported_encoder_faults |= 1u << wheel;
+            }
+        }
         RobotSnapshot snapshot;
         RobotDecision decision = {0, 0, ROBOT_FAULT_STOP, ROBOT_FAULT_SYSTEM};
         if (ROBOT_MOTION_TEST) {
@@ -68,16 +87,18 @@ void motor_task(INT stacd, void *exinf)
             decision = robot_control_step(&control, &snapshot, now,
                                            ROBOT_DRIVE_ENABLE && !APP_TEST);
         }
-        if (!ROBOT_MOTION_TEST) {
+        if (!ROBOT_MOTION_TEST && ROBOT_ENCODER_FEEDBACK_ENABLE) {
             decision = encoder_motor_apply(&encoder_control, decision, now,
                                             enc.left_count, enc.right_count, enc.valid);
             if (encoder_control.fault) {
-                tm_printf((UB*)"MOTOR: encoder feedback stop reason=%u (1 invalid, 2 stall, 3 wrong direction)\n",
-                          (UINT)encoder_control.fault);
+                diagnostic_send(&(RobotDiagnostic){.kind = DIAG_ENCODER_FAULT,
+                    .data.value = {(W)encoder_control.fault}});
             }
         }
-        if ((decision.left_duty || decision.right_duty) && !enc.valid) {
-            /* Never knowingly drive on missing/lost encoder feedback. */
+        if (ROBOT_ENCODER_FEEDBACK_ENABLE &&
+            (decision.left_duty || decision.right_duty) && !enc.valid) {
+            /* Required in feedback/motion-test mode. Explicit open-loop
+             * bypass skips ONLY encoder-derived actuation constraints. */
             decision = (RobotDecision){0, 0, ROBOT_FAULT_STOP, ROBOT_FAULT_MOTOR};
         }
         /* Sensor history belongs to control.latched and its recovery dwell.
@@ -110,16 +131,14 @@ void motor_task(INT stacd, void *exinf)
             }
         } else motor_stop();
         if (ROBOT_MOTION_TEST && motion_test.phase != last_test_phase) {
-            static const char *const names[] = {"WAIT: release then press GP20 to start",
-                "FORWARD 100 mm", "STOP/SETTLE before turn", "TURN LEFT 90 deg",
-                "FINAL STOP/SETTLE", "DONE: reset required to repeat", "ABORT: reset required"};
-            tm_printf((UB*)"MOTION TEST: %s reason=%u progress=%d/%d counts\n",
-                      names[motion_test.phase], (UINT)motion_test.reason,
-                      motion_test.progress[0], motion_test.progress[1]);
+            diagnostic_send(&(RobotDiagnostic){.kind = DIAG_MOTION_PHASE,
+                .data.value = {motion_test.phase, motion_test.reason,
+                               motion_test.progress[0], motion_test.progress[1]}});
             last_test_phase = motion_test.phase;
         }
         commanded_motion = decision.left_duty || decision.right_duty;
-        if (!commanded_motion) encoder_motor_reset(&encoder_control);
+        if (ROBOT_ENCODER_FEEDBACK_ENABLE && !commanded_motion)
+            encoder_motor_reset(&encoder_control);
         RobotMotor motor = {.timestamp_ms = now,
             .left_duty = decision.left_duty, .right_duty = decision.right_duty,
             .measured_valid = false};
@@ -149,16 +168,17 @@ void motor_task(INT stacd, void *exinf)
         if (now - last_encoder_log >= 1000) {
             last_encoder_log = now;
             if (ROBOT_MOTION_TEST && motion_test.phase == MT_WAIT) {
-                tm_printf((UB*)"MOTION TEST: wheels lifted first; release then press GP20 when range CLEAR and encoders valid. Targets forward=%u/%u turn=%u/%u counts\n",
-                          motion_forward_target(0), motion_forward_target(1),
-                          motion_turn_target(0), motion_turn_target(1));
+                diagnostic_send(&(RobotDiagnostic){.kind = DIAG_MOTION_WAIT,
+                    .data.value = {(W)motion_forward_target(0), (W)motion_forward_target(1),
+                                   (W)motion_turn_target(0), (W)motion_turn_target(1)}});
             }
-            tm_printf((UB*)"ODO: left=%d right=%d distance=%d mm speed=%d mm/s yaw=%d mdeg valid=%u invalid=%u/%u\n",
-                      motor.left_count, motor.right_count, motor.distance_mm,
-                      (INT)motor.speed_mm_s, motor.heading_mdeg, (UINT)motor.measured_valid,
-                      enc.left_invalid, enc.right_invalid);
+            diagnostic_send(&(RobotDiagnostic){.kind = DIAG_ODO,
+                .data.value = {motor.left_count, motor.right_count, motor.distance_mm,
+                    motor.speed_mm_s, motor.heading_mdeg, motor.measured_valid,
+                    (W)enc.left_invalid, (W)enc.right_invalid}});
         }
         (void)robot_publish_motor(&motor, decision.mode, max_gap, misses);
+        runtime_end(&runtime_motor, work_start, in_w(TIMER_TIMERAWL));
         robot_wait_period(now, ROBOT_MOTOR_PERIOD_MS, TRUE);
     }
 }

@@ -19,7 +19,7 @@
  *	- Unsupported specifiers: floating point, long long and others.
  *		Coversion:	 a, A, e, E, f, F, g, G, n
  *		Size qualifier:  hh, ll, j, z, t, L
- *	- No limitation of output string length.
+ *	- tm_sprintf is unbounded; USB console records are bounded to 512 bytes.
  *	- Minimize stack usage.
  *		Depending on available stack size, define TM_OUTBUF_SZ by
  *		appropriate value.
@@ -34,41 +34,13 @@
 #if USE_TM_PRINTF
 #include <stdarg.h>
 
-#if TK_SUPPORT_SMP && TM_CONSOLE_USB_CDC
-#include <tk/smp.h>
-
-/*
- * tm_vsprintf() emits one logical call as several tm_putchar()/tm_snd_dat()
- * fragments.  The USB ring lock makes each fragment safe, but without this
- * outer lock two processors can still splice fragments from different calls
- * into one corrupted line.  Static zero initialization is the unlocked
- * representation of T_SPLOCK and is available before the startup banner.
- *
- * The interrupt-preserving form also prevents a normal handler on the same
- * processor from deadlocking against a task it interrupted.  Consequently a
- * tm_printf call is a diagnostic operation, not a hard-real-time operation:
- * local interrupts remain masked until that complete call has been emitted.
- */
-LOCAL T_SPLOCK tm_printf_smp_lock;
-EXPORT volatile UW tm_printf_smp_contentions;
-EXPORT volatile UW tm_printf_smp_calls[TK_MAX_CORE];
-
-LOCAL void tm_printf_lock(UINT *intsts)
-{
-	INT prc = tk_get_prc();
-
-	if(ISpinTryLock(&tm_printf_smp_lock, intsts) != E_OK) {
-		(void)atomic_inc((UW *)&tm_printf_smp_contentions);
-		(void)ISpinLock(&tm_printf_smp_lock, intsts);
-	}
-	if(prc >= 1 && prc <= TK_MAX_CORE) tm_printf_smp_calls[prc - 1]++;
-}
-
-LOCAL void tm_printf_unlock(UINT intsts)
-{
-	(void)ISpinUnlock(&tm_printf_smp_lock, intsts);
-}
-#endif
+/* USB calls are formatted privately, then enqueued as one bounded record.
+ * No formatting, decimal division, or UART FIFO polling under a printf lock.
+ * The USB ring supplies the only required cross-core critical section.
+ * This also works before the scheduler and in panic/handler context; callers
+ * which already masked interrupts retain that state. Oversized diagnostics
+ * are visibly truncated, not split into interleavable fragments. */
+#define TM_CONSOLE_RECORD_SIZE 512u
 
 /* Output function */
 typedef	struct {
@@ -83,7 +55,7 @@ typedef	void	(*OutFn)( UB *str, INT len, OutPar *par );
  */
 LOCAL	UB	*outint( UB *ep, UW val, UB base )
 {
-LOCAL const UB  digits[32] = "0123456789abcdef0123456789ABCDEF";
+LOCAL const UB  digits[] = "0123456789abcdef0123456789ABCDEF";
 	UB	caps;
 
 	caps = (base & 0x40) >> 2;		/* 'a' or 'A' */
@@ -197,7 +169,7 @@ LOCAL	void	tm_vsprintf( OutFn ostr, OutPar *par, const UB *fmt, va_list ap )
 			case 'i':
 			case 'd':
 				if ((W)v < 0) {
-					v = - (W)v;
+					v = 0u - v; /* defined for INT32_MIN too */
 					sign = '-';
 				} else if ((flg & F_PLUS) != 0) {
 					sign = '+';
@@ -303,8 +275,32 @@ LOCAL	void	tm_vsprintf( OutFn ostr, OutPar *par, const UB *fmt, va_list ap )
 #endif
 }
 
+#if TM_CONSOLE_USB_CDC
+typedef struct {
+	OutPar out;
+	UW used;
+	UB data[TM_CONSOLE_RECORD_SIZE];
+	BOOL truncated;
+} ConsoleRecord;
+
+LOCAL void out_record(UB *str, INT len, OutPar *par)
+{
+	ConsoleRecord *record = (ConsoleRecord *)par;
+	par->len += len;
+	while (len-- > 0) {
+		UB c = *str++;
+		UW need = c == '\n' ? 2u : 1u;
+		if (record->truncated || record->used + need > TM_CONSOLE_RECORD_SIZE - 7u) {
+			record->truncated = TRUE;
+			continue;
+		}
+		if (c == '\n') record->data[record->used++] = '\r';
+		record->data[record->used++] = c;
+	}
+}
+#else
 /*
- *	Output to console
+ *	Output to console (legacy UART-only / no USB configuration)
  */
 LOCAL	void	out_cons( UB *str, INT len,  OutPar *par )
 {
@@ -334,16 +330,30 @@ LOCAL	void	out_cons( UB *str, INT len,  OutPar *par )
 #endif
 }
 
+#endif /* TM_CONSOLE_USB_CDC */
+
 EXPORT INT	tm_printf( const UB *format, ... )
 {
 	va_list	ap;
 	INT	result;
-#if TK_SUPPORT_SMP && TM_CONSOLE_USB_CDC
-	UINT	intsts;
-
-	tm_printf_lock(&intsts);
-#endif
-
+#if TM_CONSOLE_USB_CDC
+	ConsoleRecord record;
+	record.out.len = record.out.cnt = 0;
+	record.used = 0;
+	record.truncated = FALSE;
+	va_start(ap, format);
+	tm_vsprintf(out_record, &record.out, format, ap);
+	va_end(ap);
+	if (record.truncated) {
+		static const UB marker[] = "[...]\r\n";
+		for (UW i = 0; i < sizeof(marker) - 1u; ++i)
+			record.data[record.used++] = marker[i];
+	}
+	/* Already CRLF-translated: do not route through tm_putchar/putstring,
+	 * which mask interrupts and enqueue a character at a time. */
+	tm_snd_dat(record.data, (INT)record.used);
+	result = record.out.len;
+#else
 #if	TM_OUTBUF_SZ == 0
 	H	len = 0;
 
@@ -362,9 +372,7 @@ EXPORT INT	tm_printf( const UB *format, ... )
 	va_end(ap);
 	result = par.len;
 #endif
-#if TK_SUPPORT_SMP && TM_CONSOLE_USB_CDC
-	tm_printf_unlock(intsts);
-#endif
+#endif /* TM_CONSOLE_USB_CDC */
 	return result;
 }
 

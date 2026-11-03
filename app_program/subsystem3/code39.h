@@ -69,14 +69,18 @@ static inline int64_t code39_adjust_width(uint32_t width, bool black, int32_t bi
 static inline char code39_character_fit(const uint32_t runs[9], uint32_t *narrow,
                                         int32_t *bias_us)
 {
-    static const char alphabet[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. $/+%*";
+    /* Sorted by the nine-bit pattern: binary lookup needs at most six
+     * table probes, with the same compact table size as alphabetic lookup. */
+    static const char alphabet[] = "QGNTDJ7%40LSBIPF296-+X*/$V ZKRAHOE185MC3U.YW";
     static const uint16_t patterns[] = {
-        0x034,0x121,0x061,0x160,0x031,0x130,0x070,0x025,0x124,0x064,
-        0x109,0x049,0x148,0x019,0x118,0x058,0x00d,0x10c,0x04c,0x01c,
-        0x103,0x043,0x142,0x013,0x112,0x052,0x007,0x106,0x046,0x016,
-        0x181,0x0c1,0x1c0,0x091,0x190,0x0d0,0x085,0x184,0x0c4,0x0a8,
-        0x0a2,0x08a,0x02a,0x094
+        0x007,0x00d,0x013,0x016,0x019,0x01c,0x025,0x02a,0x031,0x034,
+        0x043,0x046,0x049,0x04c,0x052,0x058,0x061,0x064,0x070,0x085,
+        0x08a,0x091,0x094,0x0a2,0x0a8,0x0c1,0x0c4,0x0d0,0x103,0x106,
+        0x109,0x10c,0x112,0x118,0x121,0x124,0x130,0x142,0x148,0x160,
+        0x181,0x184,0x190,0x1c0
     };
+    _Static_assert(sizeof(alphabet) - 1 == sizeof(patterns) / sizeof(patterns[0]),
+                   "Code 39 pattern/alphabet size mismatch");
     uint32_t sorted[9];
     for (unsigned i = 0; i < 9; ++i) {
         if (!runs[i] || runs[i] > 2000000u) return 0;
@@ -91,9 +95,6 @@ static inline char code39_character_fit(const uint32_t runs[9], uint32_t *narrow
     /* Still require exactly three separated wide runs and an exact alphabet
      * pattern. Compensation may not reorder the raw narrow/wide ranking. */
     if (sorted[6] <= sorted[5]) return 0;
-    uint32_t n = (sorted[0]+sorted[1]+sorted[2]+sorted[3]+sorted[4]+sorted[5])/6;
-    bool raw_valid = n >= 15000 && sorted[0] * 2 >= n && sorted[5] <= n * 3 / 2 &&
-                     sorted[6] >= n * 17 / 10 && sorted[8] <= n * 4;
     unsigned pattern = 0;
     uint32_t threshold = (sorted[5] + sorted[6]) / 2;
     uint32_t black_sum = 0, white_sum = 0;
@@ -107,8 +108,13 @@ static inline char code39_character_fit(const uint32_t runs[9], uint32_t *narrow
         }
     }
     char ch = 0;
-    for (unsigned i = 0; i < sizeof(patterns)/sizeof(patterns[0]); ++i)
-        if (patterns[i] == pattern) { ch = alphabet[i]; break; }
+    unsigned lo = 0, hi = sizeof(patterns) / sizeof(patterns[0]);
+    while (lo < hi) {
+        unsigned mid = lo + (hi - lo) / 2;
+        if (patterns[mid] < pattern) lo = mid + 1;
+        else if (patterns[mid] > pattern) hi = mid;
+        else { ch = alphabet[mid]; break; }
+    }
     if (!ch) return 0;
 
     /* Model a fixed edge/optical offset, not different arbitrary tolerances:
@@ -129,7 +135,11 @@ static inline char code39_character_fit(const uint32_t runs[9], uint32_t *narrow
         }
         if (fitted) { *narrow = base; *bias_us = bias; return ch; }
     }
-    /* Preserve previously accepted, unbiased/jittered symbols. */
+    /* Only evaluate the raw-width fallback if compensation did not fit.
+     * Preserve previously accepted, unbiased/jittered symbols. */
+    uint32_t n = (sorted[0]+sorted[1]+sorted[2]+sorted[3]+sorted[4]+sorted[5])/6;
+    bool raw_valid = n >= 15000 && sorted[0] * 2 >= n && sorted[5] <= n * 3 / 2 &&
+                     sorted[6] >= n * 17 / 10 && sorted[8] <= n * 4;
     if (raw_valid) { *narrow = n; *bias_us = 0; return ch; }
     return 0;
 }

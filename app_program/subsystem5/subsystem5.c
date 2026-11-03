@@ -12,6 +12,7 @@
  */
 
 #include "subsystem5.h"
+#include "../subsystem1/diagnostics.h"
 
 EXPORT ID	flg_obstacle;	/* IF-S5-01 */
 EXPORT ID	mtx_s5_range;	/* protects the IF-S5-02 copy */
@@ -20,6 +21,8 @@ EXPORT ER subsystem5_init(void)
 {
 	T_CFLG	cflg = {0};
 	T_CMTX	cmtx = {0};
+	ER er = diagnostics_init();
+	if (er < E_OK) return er;
 
 	/* Event flag: several subsystems may wait on it at once */
 	cflg.flgatr  = TA_TFIFO | TA_WMUL;
@@ -43,6 +46,8 @@ EXPORT ER subsystem5_start(void)
 	 * calls inside us_init() may reschedule, so an unpinned task could
 	 * sample CPUID on one core and enable the NVIC on the other.
 	 * Motor control owns processor 2; single-core builds ignore affinity. */
+	ER er = diagnostics_start();
+	if (er < E_OK) return er;
 	ID tid = app_start_task(us_task, S5_PRI_US, TP_PRC1, "us_task");
 	return (tid < E_OK) ? tid : E_OK;
 }

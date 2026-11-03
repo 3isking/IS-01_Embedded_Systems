@@ -24,21 +24,31 @@ _Static_assert((LEFT_ENCODER_FORWARD_SIGN == 1 || LEFT_ENCODER_FORWARD_SIGN == -
 static volatile UW sequence, count[2], invalid[2];
 static volatile BOOL ready;
 static unsigned previous[2];
+static volatile EncoderCaptureFault first_fault[2];
 
 static unsigned phase(UW input, unsigned a, unsigned b)
 {
     return (((input >> a) & 1u) << 1) | ((input >> b) & 1u);
 }
 
-static void update(unsigned wheel, unsigned current, UW edges, unsigned a, unsigned b)
+static void update(unsigned wheel, UW edges, unsigned a, unsigned b)
 {
-    int delta = encoder_decode_step(previous[wheel], current);
-    if ((previous[wheel] ^ current) == 3u ||
-        (edges & EDGE_BITS(a)) == EDGE_BITS(a) ||
-        (edges & EDGE_BITS(b)) == EDGE_BITS(b)) {
+    unsigned current;
+    unsigned causes = encoder_capture_phase(previous[wheel],
+        (edges >> (4u * (a % 8u) + 2u)) & 3u,
+        (edges >> (4u * (b % 8u) + 2u)) & 3u, &current);
+    if (causes) {
+        if (!invalid[wheel]) {
+            int forward = wheel ? RIGHT_ENCODER_FORWARD_SIGN : LEFT_ENCODER_FORWARD_SIGN;
+            first_fault[wheel] = (EncoderCaptureFault){
+                .timestamp_us = in_w(TIMER_TIMERAWL), .edge_bits = edges,
+                .count_before = (W)(forward == 1 ? count[wheel] : 0u - count[wheel]),
+                .previous_phase = previous[wheel], .captured_phase = current,
+                .causes = causes};
+        }
         ++invalid[wheel];
     } else {
-        count[wheel] += (UW)delta; /* defined modulo arithmetic, including reverse */
+        count[wheel] += (UW)encoder_decode_step(previous[wheel], current);
     }
     previous[wheel] = current;
 }
@@ -51,13 +61,10 @@ static void encoder_isr(UINT intno)
     if (!(left | right)) return;
     out_w(RAW_IRQ(LEFT_ENCODER_A), left);
     out_w(RAW_IRQ(RIGHT_ENCODER_A), right);
-    UW input = in_w(GPIO_INPUT_SNAPSHOT);
     ++sequence;
     BARRIER();
-    if (left) update(0, phase(input, LEFT_ENCODER_A, LEFT_ENCODER_B),
-                     left, LEFT_ENCODER_A, LEFT_ENCODER_B);
-    if (right) update(1, phase(input, RIGHT_ENCODER_A, RIGHT_ENCODER_B),
-                      right, RIGHT_ENCODER_A, RIGHT_ENCODER_B);
+    if (left) update(0, left, LEFT_ENCODER_A, LEFT_ENCODER_B);
+    if (right) update(1, right, RIGHT_ENCODER_A, RIGHT_ENCODER_B);
     BARRIER();
     ++sequence;
 }
@@ -75,7 +82,7 @@ ER encoder_init(void)
     }
     out_w(CORE0_ENABLE(LEFT_ENCODER_A) + 0x3000u, LEFT_EDGES);
     out_w(CORE0_ENABLE(RIGHT_ENCODER_A) + 0x3000u, RIGHT_EDGES);
-    ER er = app_gpio_irq_register(encoder_isr);
+    ER er = app_gpio_irq_register_capture(encoder_isr);
     if (er < E_OK) return er;
     UINT intsts;
     DI(intsts);
@@ -114,4 +121,23 @@ void encoder_read(EncoderReading *out)
         out->valid = !(bad_left | bad_right);
         return;
     }
+}
+
+BOOL encoder_capture_fault(unsigned wheel, EncoderCaptureFault *out)
+{
+    if (wheel > 1u || !out || !ready) return FALSE;
+    /* Rare fault path only: normal 100 Hz encoder snapshots copy no extra
+     * diagnostic data and valid interrupts perform no timer reads. */
+    for (unsigned attempt = 0; attempt < 8; ++attempt) {
+        UW first = sequence;
+        BARRIER();
+        if (first & 1u) continue;
+        EncoderCaptureFault record = first_fault[wheel];
+        BARRIER();
+        if (first != sequence) continue;
+        if (!record.causes) return FALSE;
+        *out = record;
+        return TRUE;
+    }
+    return FALSE;
 }

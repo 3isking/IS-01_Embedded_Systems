@@ -6,6 +6,8 @@
 #include "../robot_state.h"
 #include "../robot_config.h"
 #include "../subsystem1/telemetry.h"
+#include "../subsystem1/diagnostics.h"
+#include "../runtime_stats.h"
 #include "code39.h"
 #include "barcode_sensor.h"
 
@@ -178,9 +180,12 @@ void line_sensors_task(INT stacd, void *exinf)
     int contrast = (int)black[2] - white[2];
     bool barcode_calibrated = white[2] <= 4095 && black[2] <= 4095 &&
                               (contrast >= 200 || contrast <= -200);
+    BarcodeThresholds barcode_thresholds = barcode_sensor_thresholds(white[2], black[2]);
     if (!barcode_calibrated)
         tm_printf((UB*)"BARCODE: GP28 calibration invalid; decoding disabled\n");
     for (;;) {
+        UW work_start = in_w(TIMER_TIMERAWL);
+        runtime_begin(&runtime_line, work_start, ROBOT_LINE_PERIOD_MS * 1000u);
         UW start = robot_now_ms();
         RobotLine line = {0};
         bool adc_ok = read_channels(line.raw);
@@ -206,9 +211,11 @@ void line_sensors_task(INT stacd, void *exinf)
         line.timestamp_ms = robot_now_ms();
         (void)robot_publish_line(&line);
         if (adc_ok && barcode_calibrated) {
-            int level = ((int)line.raw[2] - white[2]) * 1000 / contrast;
-            barcode_black = barcode_sensor_is_black(level, barcode_black);
+            barcode_black = barcode_sensor_raw_is_black(line.raw[2], &barcode_thresholds,
+                                                         barcode_black);
 #if ROBOT_BARCODE_DEBUG
+            /* Normalisation is diagnostic only; no division in normal sampling. */
+            int level = ((int)line.raw[2] - white[2]) * 1000 / contrast;
             debug.level = level;
             debug.black_now = barcode_black;
             /* Both transitions are useful even before framing finds '*'. */
@@ -219,12 +226,15 @@ void line_sensors_task(INT stacd, void *exinf)
             }
 #endif
             if (code39_sample(&barcode, barcode_black, sample_us)) {
-                /* Existing numeric event telemetry carries payload length.
-                 * Full decoded text is printed by the low-priority logger. */
+                /* Results have their own priority queue, independent of
+                 * optional per-edge barcode debug traffic. */
                 telem_log(TELEM_SRC_BARCODE, TELEM_EVT_BARCODE, (H)barcode.length);
-#if !ROBOT_BARCODE_DEBUG
-                tm_printf((UB*)"BARCODE: Code39 %s\n", barcode.text);
-#endif
+                RobotDiagnostic result = {.kind = DIAG_BARCODE};
+                _Static_assert(CODE39_MAX_TEXT + 1 <= sizeof(result.data.text),
+                               "Barcode diagnostic text too small");
+                for (unsigned i = 0; i <= barcode.length; ++i)
+                    result.data.text[i] = barcode.text[i];
+                diagnostic_send(&result);
             }
 #if ROBOT_BARCODE_DEBUG
             if (barcode.event != CODE39_NONE)
@@ -249,6 +259,7 @@ void line_sensors_task(INT stacd, void *exinf)
             debug.max_gap_us = 0;
         }
 #endif
+        runtime_end(&runtime_line, work_start, in_w(TIMER_TIMERAWL));
         robot_wait_period(start, ROBOT_LINE_PERIOD_MS, FALSE);
     }
 }
