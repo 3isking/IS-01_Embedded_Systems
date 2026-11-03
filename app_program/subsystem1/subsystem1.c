@@ -150,28 +150,28 @@ static void nav_status_task(INT stacd, void *exinf)
                           now - s.range.timestamp_ms > ROBOT_RANGE_MAX_AGE_MS)) wait = "US_NOT_READY";
                 else wait = "DWELL";
             }
-            tm_printf((UB*)"NAV: drive=%u test=%u encoder_fb=%u mode=%s wait=%s duty=%d/%d stop=%u [motor=%u line=%u range=%u system=%u] faults=%u\n",
-                      (UINT)(ROBOT_DRIVE_ENABLE && !APP_TEST), (UINT)APP_TEST,
-                      (UINT)ROBOT_ENCODER_FEEDBACK_ENABLE, mode, wait,
-                      (INT)s.motor.left_duty, (INT)s.motor.right_duty, (UINT)s.stop_latched,
-                      (UINT)!!(s.stop_latched & ROBOT_FAULT_MOTOR),
-                      (UINT)!!(s.stop_latched & ROBOT_FAULT_LINE),
-                      (UINT)!!(s.stop_latched & ROBOT_FAULT_RANGE),
-                      (UINT)!!(s.stop_latched & ROBOT_FAULT_SYSTEM), (UINT)s.faults);
+            // tm_printf((UB*)"NAV: drive=%u test=%u encoder_fb=%u mode=%s wait=%s duty=%d/%d stop=%u [motor=%u line=%u range=%u system=%u] faults=%u\n",
+            //           (UINT)(ROBOT_DRIVE_ENABLE && !APP_TEST), (UINT)APP_TEST,
+            //           (UINT)ROBOT_ENCODER_FEEDBACK_ENABLE, mode, wait,
+            //           (INT)s.motor.left_duty, (INT)s.motor.right_duty, (UINT)s.stop_latched,
+            //           (UINT)!!(s.stop_latched & ROBOT_FAULT_MOTOR),
+            //           (UINT)!!(s.stop_latched & ROBOT_FAULT_LINE),
+            //           (UINT)!!(s.stop_latched & ROBOT_FAULT_RANGE),
+            //           (UINT)!!(s.stop_latched & ROBOT_FAULT_SYSTEM), (UINT)s.faults);
 #if TM_WIFI_CYW43
             T_CYW43_UTK_STATUS w;
             cyw43_utk_get_status(&w);
             uint32_t ip = w.ip_addr;
-            tm_printf((UB*)"NAV: wifi=%s ip=%u.%u.%u.%u mqtt=%s | IR GP26=%u GP27=%u barcode GP28=%u line=%s steer=%d age=%u ms | range=%u cm %s err=%u age=%u ms | motor age=%u ms gap_max=%u ms\n",
-                      w.ready ? wifi_state_str(w.link_status) : "INIT",
-                      (UINT)(ip & 0xffu), (UINT)((ip >> 8) & 0xffu),
-                      (UINT)((ip >> 16) & 0xffu), (UINT)((ip >> 24) & 0xffu),
-                      (s.faults & ROBOT_FAULT_NETWORK) ? "WAIT" : "OK",
-                      (UINT)s.line.raw[0], (UINT)s.line.raw[1], (UINT)s.line.raw[2],
-                      line, (INT)s.line.error, (UINT)(now - s.line.timestamp_ms),
-                      (UINT)s.range.distance_cm, range, (UINT)s.range.error,
-                      (UINT)(now - s.range.timestamp_ms), (UINT)(now - s.motor.timestamp_ms),
-                      (UINT)s.motor_gap_max_ms);
+            // tm_printf((UB*)"NAV: wifi=%s ip=%u.%u.%u.%u mqtt=%s | IR GP26=%u GP27=%u barcode GP28=%u line=%s steer=%d age=%u ms | range=%u cm %s err=%u age=%u ms | motor age=%u ms gap_max=%u ms\n",
+            //           w.ready ? wifi_state_str(w.link_status) : "INIT",
+            //           (UINT)(ip & 0xffu), (UINT)((ip >> 8) & 0xffu),
+            //           (UINT)((ip >> 16) & 0xffu), (UINT)((ip >> 24) & 0xffu),
+            //           (s.faults & ROBOT_FAULT_NETWORK) ? "WAIT" : "OK",
+            //           (UINT)s.line.raw[0], (UINT)s.line.raw[1], (UINT)s.line.raw[2],
+            //           line, (INT)s.line.error, (UINT)(now - s.line.timestamp_ms),
+            //           (UINT)s.range.distance_cm, range, (UINT)s.range.error,
+            //           (UINT)(now - s.range.timestamp_ms), (UINT)(now - s.motor.timestamp_ms),
+            //           (UINT)s.motor_gap_max_ms);
 #else
             tm_printf((UB*)"NAV: IR GP26=%u GP27=%u barcode GP28=%u line=%s steer=%d age=%u ms | range=%u cm %s err=%u age=%u ms | motor age=%u ms gap_max=%u ms\n",
                       (UINT)s.line.raw[0], (UINT)s.line.raw[1], (UINT)s.line.raw[2],

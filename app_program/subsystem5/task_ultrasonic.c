@@ -114,7 +114,7 @@ LOCAL void do_scan(const char *why)
 		tm_printf((UB*)"WIDTH: obstacle #%u unavailable -- incomplete edges or invalid readings\n",
 			  obstacle_scan_count);
 	}
-	scan_print(&scan_buf);
+	// scan_print(&scan_buf);
 	s5_publish_scan(&scan_buf);
 	/* Forward range remains BLOCKED until fresh centred pings clear it.
 	 * No scan side measurement is ever published as forward clearance. */

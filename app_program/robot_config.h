@@ -47,7 +47,7 @@
 #define ROBOT_MOTOR_PERIOD_MS 10u
 #define ROBOT_LINE_PERIOD_MS 2u /* nominal 500 Hz IR/barcode; motor loop stays 10 ms */
 #ifndef ROBOT_BARCODE_DEBUG
-#define ROBOT_BARCODE_DEBUG 0 /* buffered sensor, edge and decoder diagnostics */
+#define ROBOT_BARCODE_DEBUG 1 /* buffered sensor, edge and decoder diagnostics */
 #endif
 #define ROBOT_BARCODE_STATUS_MS 500u /* live raw/min/max even with no edges */
 /* GP28 ONLY: normalised 0=white, 1000=black. A smaller hysteresis band
@@ -57,7 +57,6 @@
 #define ROBOT_BARCODE_WHITE_LEVEL 500 /* was 400: leave black more readily */
 #define ROBOT_LINE_MAX_AGE_MS 60u
 #define ROBOT_RANGE_MAX_AGE_MS 350u /* >= S5_FAULT_MS (300 ms) + loop margin */
-#define ROBOT_BARCODE_DEBUG 1 /* buffered bar-width diagnostics; 0 disables */
 #define ROBOT_LINE_LOSS_MS 300u
 #define ROBOT_CONTROL_MAX_GAP_MS 30u
 /* Low-speed test profile. PWM percent is NOT a measured speed.
