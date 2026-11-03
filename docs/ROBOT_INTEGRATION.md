@@ -69,6 +69,34 @@ terrain_task (18, any)   ─┘          ▲    stop flag + tk_wup_tsk ──┘
   still require a **local reset**. Test auto-resume with wheels secured off ground.
 * Duties in `robot_config.h` are bring-up guesses. Tune on lifted wheels.
 
+## Steering and crossroads tuning
+
+GP26/GP27 straddle the tape; GP28 is barcode-only. Edge corrections now
+use a minimum 18% differential (36% outer / 0% inner at the weakest edge),
+with proportional gain 32. A 30% differential now engages a 52–57% outer /
+0% inner pivot immediately, rather than waiting for 60%. Sensor and motor
+periods are 5 ms (200 Hz); measure actual loop jitter on target.
+Outside the crossing exit hold, both-white restores 18% straight cruise.
+
+A new one-sided edge starts `ROBOT_JUNCTION_OBSERVE_MS` (300 ms) of straight
+cruise before steering is allowed. This gives the other sensor time to reach
+a junction crossbar. Both-black during observation cancels the pending turn
+and immediately enters straight crossing; there is no stopped junction pause.
+If the edge remains one-sided for 300 ms, normal steering resumes. Centring
+resets observation. This also delays real bends: the two sensors cannot know
+whether the initial edge is a curve or a junction. Validate on tight bends.
+Safety checks continue every cycle; the delay is not a blocking sleep.
+Both-black drives straight at cruise for at most
+`ROBOT_CROSSING_MAX_MS` (250 ms). Persistent black then
+holds zero output until a fresh FOUND reading; it does not repeatedly retry.
+On exit, a 40 ms straight hold from the last both-black observation prevents
+brief trailing side-branch edges from commanding a turn. This hold never
+extends the 250 ms crossing allowance and never overrides stop checks.
+Startup and sensor-fault recovery still require FOUND, not both-black.
+Two sensors cannot distinguish a crossroads from every wide bend or finish
+mark. Test crossroads and wide bends at low speed; adjust the timeout to
+measured crossing time, not an assumed distance (there are no encoders).
+
 ## Bring-up checklist (do in order)
 
 1. **Board audit (A17):** open the GP28 battery-sense link; Echo through the
@@ -114,6 +142,108 @@ Topic `robot/IS01/telemetry` (5 Hz):
 | `ctl` | max motor-loop gap ms, missed deadlines (A2/A6 evidence) |
 
 Events on `robot/IS01/event` (mode changes). The heartbeat topic is kept.
+
+### Compact console logging
+
+Normal console output is intentionally sparse: NAV prints a compact line on
+mode/fault/stop changes (polled once a second), or every five seconds while
+stable. Routine ultrasonic readings and MQTT heartbeat TX confirmations are
+not printed. Ultrasonic timing summaries run every 30 seconds; changed errors,
+state transitions, startup/calibration warnings and barcode results remain.
+The 5 Hz MQTT status publication and heartbeat messages themselves are unchanged.
+These source-level reductions also reduce traffic on the mirrored log topic.
+
+### Serial output over MQTT
+
+MQTT-enabled builds also mirror T-Monitor serial output (`tm_printf`,
+`tm_putstring`, etc.) to **`robot/IS01/log`**. Serial text output is enabled
+by default (`SERIAL_OUTPUT=1`), alongside MQTT. The default USB CDC console
+can be viewed in a serial monitor at 115200 baud; UART output still depends
+on the console/crash-report build settings. To mute serial but keep MQTT:
+
+```bash
+bash tools/vscode/build.sh NET=lwip MQTT=1 SERIAL_OUTPUT=0
+```
+
+With serial muted and MQTT disabled/unavailable, there is no live text output.
+Restore serial for diagnosing WiFi/broker startup problems. This switch controls
+T-Monitor output, not direct SDK or raw hardware UART writes.
+In MQTT Explorer, expand `robot` → `IS01` → `log` and open its message history;
+this topic contains plain text, not the status JSON. Messages are chunks of
+up to 256 bytes, so a line may span messages or a message may contain several
+lines. Concatenate payloads in arrival order for a serial-like stream.
+
+The console only appends to a static 4096-byte queue, including early boot
+output; all MQTT calls remain on the WiFi task. Up to two chunks are attempted
+per 200 ms telemetry tick, after status/events. Logs use QoS 0 and are not
+retained: subscribe before boot to see the queued startup messages. A full
+queue drops new bytes, and lock contention can drop a console fragment;
+network stalls never block console producers. Chunks stay queued when the
+MQTT output buffer is busy. This is a best-effort diagnostic mirror, not a lossless
+flight recorder. Direct SDK `printf`/hardware UART writes bypassing T-Monitor
+are not captured. UART-only/panic operation without a functioning WiFi task
+cannot deliver live MQTT logs. Avoid printing secrets on serial: they will
+also be visible to broker subscribers.
+
+Build and flash with `bash tools/vscode/build.sh NET=lwip MQTT=1` as above.
+
+## Code 39 barcode reader
+
+GP28 now decodes **forward basic Code 39** independently of GP26/27 steering.
+Print standard `*TEXT*` symbols (start and stop asterisks, with a narrow white
+inter-character gap and at least ten narrow-element widths of white quiet
+zone before/after). Content supports `0–9`, `A–Z`, space, `- . $ / + %`;
+asterisks delimit the frame and are not included in the decoded result.
+Extended Code 39 escape sequences, reverse scans and Mod-43 checksum
+validation/removal are not implemented. If the printer adds a checksum,
+it will currently be returned as an ordinary data character.
+
+Decoded text is published as plain text on **`robot/IS01/barcode`**, e.g.
+`A1` for `*A1*`. It is also logged as `BARCODE: Code39 A1` on `robot/IS01/log`.
+A bounded four-result queue preserves scan events while disconnected until
+full; MQTT output-buffer backpressure retries a pending result. Publishing
+uses QoS 0, no retain, so delivery is best-effort. Subscribe before scanning.
+No motor/turn/finish action is taken based on barcode text.
+
+GP28 needs valid WHITE/BLACK calibration (at least 200 ADC counts contrast),
+the battery-sense link disconnected, and stable traversal speed. The decoder
+uses calibrated 40%/60% hysteresis and rejects poorly separated narrow/wide
+widths, missing framing, oversize payloads (>32 characters), sampling gaps
+>20 ms and narrow elements shorter than 15 ms. At the current 5 ms sampling
+period, make bars wide enough or traverse slowly enough to obtain at least
+three samples per narrow element (preferably more). Printing a larger barcode
+is safer than assuming this polling implementation can read tiny fast bars.
+Barcode calibration failure disables decoding only; steering stays independent.
+
+### Barcode sensor diagnostics
+
+`ROBOT_BARCODE_DEBUG=1` in `app_program/robot_config.h` enables buffered black-bar
+measurements on serial and `robot/IS01/log`, for example:
+
+```text
+BC: raw=3200 bar=20000 us SHORT narrow=20000 us
+BC: raw=3250 bar=60000 us LONG narrow=20000 us
+```
+
+`raw` is the last GP28 sample inside the black bar. `bar` is its measured
+black duration, not physical length; consistent traversal speed is required.
+`narrow` is the timing reference from the most recent valid Code 39 character.
+Before that reference exists, bars print `UNKNOWN` with `narrow=0`.
+`UNKNOWN` can also mean a width outside the accepted narrow/wide bands.
+`TOO_FAST` means a detected bar shorter than 15 ms. Pulses entirely between
+samples cannot be seen or logged. A complete bar is logged when GP28 returns
+to white; a stationary sensor on black does not generate repeated bar records.
+The occasional `BC: GP28 raw=...` heartbeat helps check the sensor even when
+there are no detected edges. Compare it with startup WHITE/BLACK calibration.
+
+The sensor task only queues records; the low-priority logger prints at most
+eight bars per second, with 32 queue slots. A drop notice indicates omitted
+diagnostics, not necessarily failed decoding. Set `ROBOT_BARCODE_DEBUG=0` after
+bring-up to restore quieter logging. The decoder remains active either way.
+
+Run `CC=gcc bash tools/test_robot.sh` for synthetic timing/framing tests.
+Real barcode dimensions, sensor optics, timing jitter and decoding accuracy
+still require on-robot validation.
 
 ## Tests
 

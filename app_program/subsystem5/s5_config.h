@@ -78,7 +78,7 @@
 #define S5_CALC_MARGIN_CM	5	/* FR9: stop >= 5 cm away              */
 #define S5_STOP_BUDGET_MS	200	/* Tribunal 1 test limit               */
 #define S5_MOTOR_CHECK_MS	10	/* Motor Control loop (Week 6)         */
-#define S5_TIMING_REPORT_MS	5000	/* how often the report prints         */
+#define S5_TIMING_REPORT_MS	30000	/* infrequent timing diagnostics       */
 
 /* =====================================================================
  *  6. SERVO CALIBRATION (A15)

@@ -32,6 +32,13 @@ endif
 # the USB console and its TinyUSB dependency.
 CONSOLE ?= usb_cdc
 
+# Serial output enabled alongside MQTT logging. Mute with SERIAL_OUTPUT=0.
+# Keep formatting calls enabled: their output still feeds the MQTT log queue.
+SERIAL_OUTPUT ?= 1
+ifneq ($(filter $(SERIAL_OUTPUT),0 1),$(SERIAL_OUTPUT))
+$(error SERIAL_OUTPUT must be 0 or 1)
+endif
+
 # Pico W radio.  Defaults to cyw43: the radio is powered up and owned by a
 # core-0 polling service task, using the Pico SDK's cyw43 driver.  WIFI=none
 # leaves the radio powered down.
@@ -231,7 +238,7 @@ CFLAGS  += -DCNF_SMP=1
 ASFLAGS += -DCNF_SMP=1
 endif
 CFLAGS  += -DAPP_TEST=$(TEST)
-CFLAGS  += -DTM_CONSOLE_UART=$(CRASH_REPORT)
+CFLAGS  += -DTM_CONSOLE_UART=$(CRASH_REPORT) -DTM_SERIAL_OUTPUT=$(SERIAL_OUTPUT)
 ifeq ($(CRASH_REPORT),0)
 CFLAGS  += -DBOARD_UART0_FREE=1
 endif
@@ -262,7 +269,7 @@ endif
 # before any recipe executes.
 ################################################################################
 
-PROFILE_ID := smp$(SMP)-$(CONSOLE)-wifi$(WIFI)-net$(NET)-mqtt$(MQTT)-crash$(CRASH_REPORT)-test$(TEST)
+PROFILE_ID := smp$(SMP)-$(CONSOLE)-wifi$(WIFI)-net$(NET)-mqtt$(MQTT)-crash$(CRASH_REPORT)-test$(TEST)-serial$(SERIAL_OUTPUT)
 PROFILE_FILE := .build_profile
 
 ifneq ($(strip $(shell cat $(PROFILE_FILE) 2>/dev/null)),$(PROFILE_ID))

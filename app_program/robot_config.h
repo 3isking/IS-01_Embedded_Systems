@@ -57,6 +57,7 @@
 #define ROBOT_BARCODE_WHITE_LEVEL 500 /* was 400: leave black more readily */
 #define ROBOT_LINE_MAX_AGE_MS 60u
 #define ROBOT_RANGE_MAX_AGE_MS 350u /* >= S5_FAULT_MS (300 ms) + loop margin */
+#define ROBOT_BARCODE_DEBUG 1 /* buffered bar-width diagnostics; 0 disables */
 #define ROBOT_LINE_LOSS_MS 300u
 #define ROBOT_CONTROL_MAX_GAP_MS 30u
 /* Low-speed test profile. PWM percent is NOT a measured speed.
@@ -65,6 +66,12 @@
 #define ROBOT_STEER_DUTY 12 /* proportional trim; reduced from 16 (<60% black) */
 #define ROBOT_SHARP_OUTER_DUTY 24 /* outer wheel on steep bend; reduced from 30 */
 #define ROBOT_SHARP_BOOST_MAX 2 /* sustained bend peaks at 26%, previously 33% */
+/* Slower drive profile, retaining the latest local drive-test tuning. */
+#define ROBOT_STEER_MIN_DUTY 18 /* weakest edge: 36% outer / 0% inner */
+#define ROBOT_SHARP_ERROR 300 /* engage tight pivot at 30% differential, not 60% */
+#define ROBOT_JUNCTION_OBSERVE_MS 150u /* straight observation before committing to an edge turn */
+#define ROBOT_CROSSING_MAX_MS 250u /* straight over both-black; stop if it persists */
+#define ROBOT_CROSSING_EXIT_MS 40u /* ignore brief side-branch edge after both-black */
 #define ROBOT_SHARP_INNER_DUTY 0 /* inner wheel 0% on steep bend for tight pivot */
 #define ROBOT_STEER_DIRECTION (-1) /* -1 reverses turn side to match M1/M2 & IR wiring */
 /* TEMPORARY bench override: accept any nonzero calibration contrast.
@@ -81,7 +88,8 @@
  * Echo MUST be level-shifted to <=3.3 V. Servo/encoders are reserved, not driven. */
 /* Legacy pin names: GP28 is barcode-only. GP26 is LEFT of the steering
  * line, GP27 is RIGHT. Both white -> forward; either black -> turn toward
- * that sensor; both black -> stop. Both-white cannot detect a lost line. */
+ * that sensor; both black -> bounded straight crossing, then stop.
+ * Both-white cannot detect a lost line. */
 #define ROBOT_LINE_LEFT_PIN 26
 #define ROBOT_LINE_CENTRE_PIN 27
 #define ROBOT_LINE_RIGHT_PIN 28

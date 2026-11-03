@@ -15,6 +15,11 @@ static RobotSnapshot healthy(uint32_t now)
 static RobotDecision step(RobotControl *c, RobotSnapshot *s, uint32_t now)
 {
     s->line.timestamp_ms = s->range.timestamp_ms = now;
+    /* Legacy cases exercise settled steering; timing is tested separately. */
+    if (s->line.state == ROBOT_LINE_FOUND && s->line.error && !c->edge_pending) {
+        c->edge_pending = true;
+        c->edge_since = now - ROBOT_JUNCTION_OBSERVE_MS;
+    }
     return robot_control_step(c, s, now, true);
 }
 
@@ -132,8 +137,39 @@ static void test_sensor_recovery(void)
     recovery_dwell(&c, &s, UINT32_MAX - 500);
 }
 
+static void test_junction_observation(void)
+{
+    const uint32_t starts[] = {3000, UINT32_MAX - 100};
+    for (unsigned i = 0; i < 2; ++i) {
+        for (int sign = -1; sign <= 1; sign += 2) {
+            RobotControl c = started();
+            uint32_t start = starts[i];
+            RobotSnapshot s = healthy(start);
+            s.line.error = sign * 1000;
+            for (uint32_t dt = 0; dt < ROBOT_JUNCTION_OBSERVE_MS; dt += 5) {
+                s.line.timestamp_ms = s.range.timestamp_ms = start + dt;
+                RobotDecision d = robot_control_step(&c, &s, start + dt, true);
+                assert(d.left_duty == ROBOT_BASE_DUTY && d.right_duty == ROBOT_BASE_DUTY);
+            }
+            RobotControl crossing = c;
+            s.line.state = ROBOT_LINE_AMBIGUOUS;
+            RobotDecision d = robot_control_step(&crossing, &s, s.line.timestamp_ms, true);
+            assert(d.left_duty == ROBOT_BASE_DUTY && d.right_duty == ROBOT_BASE_DUTY);
+            assert(!crossing.edge_pending);
+            s.line.state = ROBOT_LINE_FOUND;
+            s.line.timestamp_ms = s.range.timestamp_ms = start + ROBOT_JUNCTION_OBSERVE_MS;
+            d = robot_control_step(&c, &s, s.line.timestamp_ms, true);
+            assert(d.left_duty == 0 || d.right_duty == 0);
+            s.line.error = 0;
+            robot_control_step(&c, &s, s.line.timestamp_ms, true);
+            assert(!c.edge_pending);
+        }
+    }
+}
+
 int main(void)
 {
+    test_junction_observation();
     test_sensor_recovery();
     RobotControl c = {0};
     RobotSnapshot s = healthy(0);
@@ -206,19 +242,38 @@ int main(void)
     assert(d.left_duty == 0 && (c.latched & ROBOT_FAULT_LINE));
     c = started();
     s = healthy(3000);
-    s.line.state = ROBOT_LINE_AMBIGUOUS; /* head-on both-black pauses without latching */
+    s.line.state = ROBOT_LINE_AMBIGUOUS;
     d = step(&c, &s, 3000);
-    assert(d.left_duty == 0 && d.right_duty == 0 && d.mode == ROBOT_LINE_WAIT && !c.latched);
+    assert(d.left_duty == ROBOT_BASE_DUTY && d.right_duty == ROBOT_BASE_DUTY);
+    d = step(&c, &s, 3000 + ROBOT_CROSSING_MAX_MS);
+    assert(d.mode == ROBOT_LINE_WAIT && !d.left_duty && !d.right_duty);
+    d = step(&c, &s, 3000 + ROBOT_CROSSING_MAX_MS + 10);
+    assert(d.mode == ROBOT_LINE_WAIT); /* no repeated blind crossing */
+    c = started();
     s.line.state = ROBOT_LINE_FOUND;
     s.line.error = -1000; /* left sensor enters curve first */
     d = step(&c, &s, 3500);
     assert(d.mode == ROBOT_FOLLOWING &&
            (ROBOT_STEER_DIRECTION > 0 ? d.left_duty < d.right_duty : d.left_duty > d.right_duty));
-    s.line.state = ROBOT_LINE_AMBIGUOUS; /* thick curve covers both sensors mid-turn */
+    s.line.state = ROBOT_LINE_AMBIGUOUS; /* crossbar after one-sided entry */
     d = step(&c, &s, 3510);
-    assert(d.mode == ROBOT_FOLLOWING && d.left_duty >= 0 && d.right_duty >= 0 &&
-           (ROBOT_STEER_DIRECTION > 0 ? d.left_duty < d.right_duty : d.left_duty > d.right_duty) &&
-           !c.latched);
+    assert(d.left_duty == ROBOT_BASE_DUTY && d.right_duty == ROBOT_BASE_DUTY && !c.latched);
+    assert(c.last_error == 0 && c.turn_ticks == 0);
+    s.line.state = ROBOT_LINE_FOUND;
+    s.line.error = 1000; /* trailing crossbar edge must not initiate a turn */
+    d = step(&c, &s, 3515);
+    assert(d.left_duty == ROBOT_BASE_DUTY && d.right_duty == ROBOT_BASE_DUTY);
+    d = step(&c, &s, 3510 + ROBOT_CROSSING_EXIT_MS);
+    assert(d.left_duty == 0 || d.right_duty == 0); /* real bend still responds */
+    /* The exit hold cannot mask an obstacle. */
+    c = started();
+    s = healthy(4000);
+    s.line.state = ROBOT_LINE_AMBIGUOUS;
+    step(&c, &s, 4000);
+    s.line.state = ROBOT_LINE_FOUND;
+    s.range.state = ROBOT_RANGE_BLOCKED;
+    d = step(&c, &s, 4005);
+    assert(d.mode == ROBOT_OBSTACLE_HOLD && !d.left_duty && !d.right_duty);
     c = started();
     s = healthy(3000);
     s.range.distance_cm = 0;
@@ -271,7 +326,7 @@ int main(void)
             else if (pattern == 2)
                 assert(d.left_duty >= 0 && d.right_duty >= 0 &&
                        (ROBOT_STEER_DIRECTION > 0 ? d.left_duty > d.right_duty : d.left_duty < d.right_duty));
-            else assert(d.left_duty == 0 && d.right_duty == 0);
+            else assert(d.left_duty == ROBOT_BASE_DUTY && d.right_duty == ROBOT_BASE_DUTY);
         }
     }
     /* Barcode calibration may have no contrast, or even invalid ADC values. */
@@ -301,11 +356,23 @@ int main(void)
     s.line.state = ROBOT_LINE_FOUND;
     s.line.error = error;
     d = step(&c, &s, 3000);
-    assert(d.left_duty > 0 && d.right_duty > 0 &&
-           (ROBOT_STEER_DIRECTION > 0
-                ? (d.left_duty < ROBOT_BASE_DUTY && d.right_duty > ROBOT_BASE_DUTY)
-                : (d.left_duty > ROBOT_BASE_DUTY && d.right_duty < ROBOT_BASE_DUTY)));
-    uint16_t both_black_edge[3] = {2000, 2000, 0}; /* 60% on both -> stop */
+    assert(ROBOT_STEER_DIRECTION > 0
+                ? (d.left_duty == 0 && d.right_duty >= ROBOT_SHARP_OUTER_DUTY)
+                : (d.right_duty == 0 && d.left_duty >= ROBOT_SHARP_OUTER_DUTY));
+    /* Even the smallest edge outside the deadband gets useful torque, on
+     * either side; centring releases the correction immediately. */
+    for (int sign = -1; sign <= 1; sign += 2) {
+        s.line.error = sign * 150;
+        d = step(&c, &s, 3010);
+        int outer = d.left_duty > d.right_duty ? d.left_duty : d.right_duty;
+        int inner = d.left_duty < d.right_duty ? d.left_duty : d.right_duty;
+        assert(outer >= ROBOT_BASE_DUTY + ROBOT_STEER_MIN_DUTY);
+        assert(inner <= ROBOT_BASE_DUTY - ROBOT_STEER_MIN_DUTY);
+    }
+    s.line.error = 0;
+    d = step(&c, &s, 3020);
+    assert(d.left_duty == ROBOT_BASE_DUTY && d.right_duty == ROBOT_BASE_DUTY);
+    uint16_t both_black_edge[3] = {2000, 2000, 0}; /* 60% on both -> crossing */
     assert(robot_line_classify(both_black_edge, white, black, &error) == ROBOT_LINE_AMBIGUOUS);
     uint16_t inverted_white[3] = {3000, 3000, 0}, inverted_black[3] = {500, 500, 0};
     uint16_t inverted_left[3] = {500, 3000, 0};

@@ -2,13 +2,67 @@
 #include "telemetry.h"
 #include "telemetry_net.h"
 #include "../robot_state.h"
-#include "../robot_config.h"
-#include "../runtime_stats.h"
-#include "../subsystem4/drv_lsm303d.h"
-#include "../subsystem4/terrain_config.h"
+#include "telemetry_log_buffer.h"
 #if TK_SUPPORT_SMP
 #include <tk/smp.h>
 #endif
+
+/* Static storage captures boot output too. Never call tm_printf here: this
+ * is called by the console itself, potentially with interrupts disabled. */
+LOCAL TelemLogBuffer serial_log;
+EXPORT volatile UW telem_serial_lock_drops;
+#if TK_SUPPORT_SMP
+LOCAL T_SPLOCK serial_log_lock;
+#endif
+
+LOCAL int serial_lock(UINT *state)
+{
+#if TK_SUPPORT_SMP
+    return ISpinTryLock(&serial_log_lock, state) == E_OK;
+#else
+    DI(*state);
+    return 1;
+#endif
+}
+
+LOCAL void serial_unlock(UINT state)
+{
+#if TK_SUPPORT_SMP
+    (void)ISpinUnlock(&serial_log_lock, state);
+#else
+    EI(state);
+#endif
+}
+
+EXPORT void telem_console_write(const unsigned char *buf, int size)
+{
+    UINT state;
+    if (size <= 0) return;
+    if (!serial_lock(&state)) {
+        (void)atomic_inc((UW *)&telem_serial_lock_drops);
+        return;
+    }
+    telem_log_buffer_put(&serial_log, (const char *)buf, (unsigned)size);
+    serial_unlock(state);
+}
+
+EXPORT int telem_net_log_peek(char *buf, int max)
+{
+    UINT state;
+    if (max <= 0 || !serial_lock(&state)) return 0;
+    unsigned n = telem_log_buffer_peek(&serial_log, buf, (unsigned)max);
+    serial_unlock(state);
+    return (int)n;
+}
+
+EXPORT int telem_net_log_consume(int size)
+{
+    UINT state;
+    if (size <= 0 || !serial_lock(&state)) return 0;
+    telem_log_buffer_consume(&serial_log, (unsigned)size);
+    serial_unlock(state);
+    return 1;
+}
 
 #define TELEM_EVT_SLOTS 32u
 
@@ -18,19 +72,13 @@ typedef struct {
     H value;
 } T_TELEM_EVT;
 
-enum { RAMP_COMPLETE, RAMP_FAULT, RAMP_RECOVERED, RAMP_UNAVAILABLE };
 typedef struct {
-    UH norm_mg, gap_ms, recovery_ms;
-    H raw_pitch_cdeg, baseline_cdeg;
-    UB kind, peak_mm, faults, i2c_error, estimated, state, raw_valid;
-} T_RAMP_REPORT;
-
-LOCAL ID mbf_telem, mbf_barcode_debug, mbf_ramp;
-LOCAL ID mbf_status_packet, mbf_event_packet;
-LOCAL volatile int network_connected;
-/* Network task alone owns this counter; no producer-side cross-core RMW. */
-LOCAL volatile UW publish_errors;
-LOCAL volatile UW barcode_debug_dropped, ramp_reports_dropped;
+    UW width_us, narrow_us;
+    UH raw;
+    UB classification;
+} BarcodeEdge;
+LOCAL ID mbf_telem, mbf_barcode, mbf_barcode_debug;
+LOCAL volatile UW barcode_debug_dropped;
 LOCAL volatile UW dropped, sequence;
 
 static void drop_event(void)
@@ -50,100 +98,21 @@ EXPORT ER telemetry_init(void)
     cmbf.maxmsz = sizeof(T_TELEM_EVT);
     mbf_telem = tk_cre_mbf(&cmbf);
     if (mbf_telem < E_OK) return mbf_telem;
-    cmbf.maxmsz = sizeof(BarcodeDebug);
-    cmbf.bufsz = 32u * (sizeof(BarcodeDebug) + 4u);
+    cmbf.bufsz = 4u * (33u + 4u);
+    cmbf.maxmsz = 33;
+    mbf_barcode = tk_cre_mbf(&cmbf);
+    if (mbf_barcode < E_OK) return mbf_barcode;
+    cmbf.maxmsz = sizeof(BarcodeEdge);
+    cmbf.bufsz = 32u * (sizeof(BarcodeEdge) + 4u);
     mbf_barcode_debug = tk_cre_mbf(&cmbf);
-    if (mbf_barcode_debug < E_OK) return mbf_barcode_debug;
-    cmbf.maxmsz = sizeof(T_RAMP_REPORT);
-    cmbf.bufsz = 8u * ((sizeof(T_RAMP_REPORT) + 3u) / 4u * 4u + 4u);
-    mbf_ramp = tk_cre_mbf(&cmbf);
-    if (mbf_ramp < E_OK) return mbf_ramp;
-    cmbf.maxmsz = TELEM_JSON_MAX;
-    cmbf.bufsz = TELEM_JSON_MAX + 4u; /* one replaceable status, never a backlog */
-    mbf_status_packet = tk_cre_mbf(&cmbf);
-    if (mbf_status_packet < E_OK) return mbf_status_packet;
-    cmbf.maxmsz = TELEM_EVENT_JSON_MAX;
-    cmbf.bufsz = 8u * (TELEM_EVENT_JSON_MAX + 4u);
-    mbf_event_packet = tk_cre_mbf(&cmbf);
-    return mbf_event_packet < E_OK ? mbf_event_packet : E_OK;
+    return mbf_barcode_debug < E_OK ? mbf_barcode_debug : E_OK;
 }
 
-static void ramp_report(const T_RAMP_REPORT *report)
+EXPORT void telem_barcode_edge(UH raw, UW width_us, UW narrow_us, UB classification)
 {
-    if (mbf_ramp <= 0 || tk_snd_mbf(mbf_ramp, report, sizeof(*report), TMO_POL) != E_OK)
-        ramp_reports_dropped++;
-}
-
-EXPORT void telem_ramp_complete(UB peak_mm, UB estimated)
-{
-    T_RAMP_REPORT report = {.kind = RAMP_COMPLETE, .peak_mm = peak_mm, .estimated = estimated};
-    ramp_report(&report);
-}
-
-EXPORT void telem_ramp_fault(UB faults, UH norm_mg, UH gap_ms, UB i2c_error)
-{
-    T_RAMP_REPORT report = {.kind = RAMP_FAULT, .faults = faults, .norm_mg = norm_mg,
-                            .gap_ms = gap_ms, .i2c_error = i2c_error};
-    ramp_report(&report);
-}
-
-EXPORT void telem_ramp_recovered(void)
-{
-    T_RAMP_REPORT report = {.kind = RAMP_RECOVERED};
-    ramp_report(&report);
-}
-
-EXPORT void telem_ramp_unavailable(UB state, UB faults, H pitch_cdeg, H baseline_cdeg,
-                                  UH norm_mg, UH recovery_ms, UB raw_valid, UB i2c_error)
-{
-    T_RAMP_REPORT report = {.kind = RAMP_UNAVAILABLE, .state = state, .faults = faults,
-        .raw_pitch_cdeg = pitch_cdeg, .baseline_cdeg = baseline_cdeg,
-        .norm_mg = norm_mg, .recovery_ms = recovery_ms,
-        .raw_valid = raw_valid, .i2c_error = i2c_error};
-    ramp_report(&report);
-}
-
-EXPORT void telem_ramp_drain(void)
-{
-    T_RAMP_REPORT report;
-    static UW reported_drops;
-    for (unsigned n = 0; n < 4 && mbf_ramp > 0; ++n) {
-        if (tk_rcv_mbf(mbf_ramp, &report, TMO_POL) != (INT)sizeof(report)) break;
-        if (report.kind == RAMP_COMPLETE) {
-            UINT peak = report.peak_mm;
-            tm_printf((UB*)"RAMP: detected; max height=%u mm (%u.%u cm)%s\n",
-                      peak, peak / 10u, peak % 10u,
-                      report.estimated ? " [estimate: motion samples skipped]" : "");
-        } else if (report.kind == RAMP_FAULT) {
-            const char *reason = report.faults & TERRAIN_SENSOR_FAULT ? "sensor/I2C read" :
-                report.faults & TERRAIN_TIMING_FAULT ? "stale/late sample" :
-                report.faults & TERRAIN_MOTION_FAULT ? "sustained acceleration" :
-                report.faults & TERRAIN_RANGE_FAULT ? "height range" : "other";
-            tm_printf((UB*)"RAMP: measurement invalid (%s, faults=%u norm=%u mg gap=%u ms I2C=%s); partial ramp discarded\n",
-                      reason, (UINT)report.faults, (UINT)report.norm_mg, (UINT)report.gap_ms,
-                      lsm303d_error_name(report.i2c_error));
-        } else if (report.kind == RAMP_RECOVERED) {
-            tm_printf((UB*)"RAMP: IMU recovered at level; ready for next ramp\n");
-        } else {
-            tm_printf((UB*)"RAMP: unavailable state=%s faults=%u raw=%s pitch=%d cdeg rest=%d+/- %u norm=%u mg recovery=%u/1000 ms I2C=%s\n",
-                      terrain_state_name(report.state), (UINT)report.faults,
-                      report.raw_valid ? "FRESH" : "NO_DATA", (INT)report.raw_pitch_cdeg,
-                      (INT)report.baseline_cdeg, (UINT)(TERRAIN_EXIT_DEG * 100 + 0.5f),
-                      (UINT)report.norm_mg, (UINT)report.recovery_ms,
-                      lsm303d_error_name(report.i2c_error));
-        }
-    }
-    UW drops = ramp_reports_dropped;
-    if (drops != reported_drops) {
-        tm_printf((UB*)"RAMP: result reports dropped=%u (serial queue full/unavailable)\n", (UINT)drops);
-        reported_drops = drops;
-    }
-}
-
-EXPORT void telem_barcode_debug(const BarcodeDebug *record)
-{
+    BarcodeEdge e = {width_us, narrow_us, raw, classification};
     if (mbf_barcode_debug <= 0 ||
-        tk_snd_mbf(mbf_barcode_debug, record, sizeof(*record), TMO_POL) != E_OK)
+        tk_snd_mbf(mbf_barcode_debug, &e, sizeof(e), TMO_POL) != E_OK)
         barcode_debug_dropped++;
 }
 

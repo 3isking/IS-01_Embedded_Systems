@@ -285,12 +285,10 @@ EXPORT void us_task(INT stacd, void *exinf)
 	US_READING	r;
 	ER		er;
 	ER		last_er = E_OK;
-	UW		err_run = 0;
 	UH		code, filt = S5_DIST_BAD;
 	UB		err;
 	UB		state = S5_ST_INIT, new_state;
 	UW		clear_run = 0;
-	UW		print_div = 0;
 	SYSTIM		now;
 	UW		last_valid_ms, last_start_ms = 0, last_report_ms;
 	UH		win[S5_MEDIAN_LEN];
