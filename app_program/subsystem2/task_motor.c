@@ -205,7 +205,8 @@ void motor_task(INT stacd, void *exinf)
             diagnostic_send(&(RobotDiagnostic){.kind = DIAG_ODO,
                 .data.value = {motor.left_count, motor.right_count, motor.distance_mm,
                     motor.speed_mm_s, motor.heading_mdeg, motor.measured_valid,
-                    (W)enc.left_invalid, (W)enc.right_invalid}});
+                    (W)enc.left_invalid, (W)enc.right_invalid,
+                    (W)enc.left_glitches, (W)enc.right_glitches}});
         }
         (void)robot_publish_motor(&motor, decision.mode, max_gap, misses);
         if (!ROBOT_MOTION_TEST) {

@@ -22,6 +22,21 @@
 #define LEFT_ENCODER_FORWARD_SIGN (-1)
 #define RIGHT_ENCODER_FORWARD_SIGN 1
 
+/* Encoder glitch tolerance (leaky bucket, per wheel, evaluated in the ISR).
+ * An ambiguous capture (both edges on one pin, or a two-bit jump) is usually
+ * a sub-microsecond noise spike, not lost travel; each costs at most ~2 x4
+ * counts (~0.1 mm) and the decoder resyncs on the next edge of that pin.
+ * Up to LIMIT such glitches are tolerated; one is forgiven per DECAY_COUNTS
+ * valid transitions. Exceeding the budget latches invalid (fault stop) as
+ * before. LIMIT 0 restores the strict "first glitch faults" behaviour.
+ * This hides occasional noise; it does NOT fix a bad wire or missing pull-up. */
+#ifndef ENCODER_GLITCH_LIMIT
+#define ENCODER_GLITCH_LIMIT 3u
+#endif
+#ifndef ENCODER_GLITCH_DECAY_COUNTS
+#define ENCODER_GLITCH_DECAY_COUNTS 290u /* 1/10 wheel rev (~6 mm) */
+#endif
+
 /* Encoder motor feedback tuning. Geometry/counts above are the calibration
  * authority; leave these enabled for normal driving. Trim is PWM percentage
  * points, NOT a measured speed setting. */

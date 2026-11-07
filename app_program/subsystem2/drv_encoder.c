@@ -21,9 +21,12 @@ _Static_assert((LEFT_ENCODER_FORWARD_SIGN == 1 || LEFT_ENCODER_FORWARD_SIGN == -
                (RIGHT_ENCODER_FORWARD_SIGN == 1 || RIGHT_ENCODER_FORWARD_SIGN == -1),
                "Encoder direction signs must be +/-1");
 
-static volatile UW sequence, count[2], invalid[2];
+_Static_assert(ENCODER_GLITCH_DECAY_COUNTS > 0, "Glitch decay must be nonzero");
+
+static volatile UW sequence, count[2], invalid[2], glitches[2];
 static volatile BOOL ready;
 static unsigned previous[2];
+static unsigned glitch_debt[2], glitch_credit[2]; /* ISR-only leaky bucket */
 static volatile EncoderCaptureFault first_fault[2];
 
 static unsigned phase(UW input, unsigned a, unsigned b)
@@ -38,7 +41,7 @@ static void update(unsigned wheel, UW edges, unsigned a, unsigned b)
         (edges >> (4u * (a % 8u) + 2u)) & 3u,
         (edges >> (4u * (b % 8u) + 2u)) & 3u, &current);
     if (causes) {
-        if (!invalid[wheel]) {
+        if (!glitches[wheel]) {
             int forward = wheel ? RIGHT_ENCODER_FORWARD_SIGN : LEFT_ENCODER_FORWARD_SIGN;
             first_fault[wheel] = (EncoderCaptureFault){
                 .timestamp_us = in_w(TIMER_TIMERAWL), .edge_bits = edges,
@@ -46,9 +49,21 @@ static void update(unsigned wheel, UW edges, unsigned a, unsigned b)
                 .previous_phase = previous[wheel], .captured_phase = current,
                 .causes = causes};
         }
-        ++invalid[wheel];
+        ++glitches[wheel];
+        /* Once latched, stay invalid: every later glitch is counted too. */
+        /* "+ 1u >" (not ">=") keeps LIMIT 0 free of -Wtype-limits. */
+        if (invalid[wheel] || glitch_debt[wheel] + 1u > ENCODER_GLITCH_LIMIT)
+            ++invalid[wheel];
+        else
+            ++glitch_debt[wheel];
     } else {
-        count[wheel] += (UW)encoder_decode_step(previous[wheel], current);
+        int step = encoder_decode_step(previous[wheel], current);
+        count[wheel] += (UW)step;
+        if (step && glitch_debt[wheel] &&
+            ++glitch_credit[wheel] >= ENCODER_GLITCH_DECAY_COUNTS) {
+            glitch_credit[wheel] = 0;
+            --glitch_debt[wheel];
+        }
     }
     previous[wheel] = current;
 }
@@ -101,7 +116,7 @@ ER encoder_init(void)
 
 void encoder_read(EncoderReading *out)
 {
-    UW first, last, left, right, bad_left, bad_right;
+    UW first, last, left, right, bad_left, bad_right, glitch_left, glitch_right;
     if (!out) return;
     *out = (EncoderReading){0};
     if (!ready) return;
@@ -113,12 +128,14 @@ void encoder_read(EncoderReading *out)
         if (first & 1u) continue;
         left = count[0]; right = count[1];
         bad_left = invalid[0]; bad_right = invalid[1];
+        glitch_left = glitches[0]; glitch_right = glitches[1];
         BARRIER();
         last = sequence;
         if (first != last) continue;
         out->left_count = (W)(LEFT_ENCODER_FORWARD_SIGN == 1 ? left : 0u - left);
         out->right_count = (W)(RIGHT_ENCODER_FORWARD_SIGN == 1 ? right : 0u - right);
         out->left_invalid = bad_left; out->right_invalid = bad_right;
+        out->left_glitches = glitch_left; out->right_glitches = glitch_right;
         out->valid = !(bad_left | bad_right);
         out->read_status = out->valid ? ENCODER_READ_OK : ENCODER_READ_CAPTURE_INVALID;
         return;

@@ -47,9 +47,12 @@ done
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror \
     "$root/testing/subsystem2/test_encoder_decode.c" -o "$work/test_encoder"
 "$work/test_encoder"
-"${CC:-cc}" -std=c11 -Wall -Wextra -Werror \
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -DENCODER_GLITCH_LIMIT=0 \
     "$root/testing/subsystem2/test_encoder_integration.c" -o "$work/test_encoder_integration"
 "$work/test_encoder_integration"
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror \
+    "$root/testing/subsystem2/test_encoder_glitch_filter.c" -o "$work/test_encoder_glitch_filter"
+"$work/test_encoder_glitch_filter"
 
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror \
     "$root/testing/subsystem2/test_encoder_power_test_policy.c" -o "$work/test_encoder_power_policy"

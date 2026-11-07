@@ -51,8 +51,9 @@ static void print_record(const RobotDiagnostic *r)
     const W *v = r->data.value;
     switch (r->kind) {
     case DIAG_ODO:
-        tm_printf((UB*)"ODO: left=%d right=%d distance=%d mm speed=%d mm/s yaw=%d mdeg valid=%u invalid=%u/%u\n",
-            v[0], v[1], v[2], v[3], v[4], (UW)v[5], (UW)v[6], (UW)v[7]);
+        tm_printf((UB*)"ODO: left=%d right=%d distance=%d mm speed=%d mm/s yaw=%d mdeg valid=%u invalid=%u/%u glitch=%u/%u\n",
+            v[0], v[1], v[2], v[3], v[4], (UW)v[5], (UW)v[6], (UW)v[7],
+            (UW)v[8], (UW)v[9]);
         break;
     case DIAG_ENCODER_FAULT: {
         static const char *const status[] = {

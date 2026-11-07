@@ -95,6 +95,9 @@ static void move(unsigned a, unsigned b, unsigned next)
     registered(13);
     assert(raw[0] == 0 && raw[2] == 0);
 }
+#ifndef ENCODER_HARNESS_ONLY
+/* Strict-mode regression: built with -DENCODER_GLITCH_LIMIT=0 by test_robot.sh. */
+_Static_assert(ENCODER_GLITCH_LIMIT == 0, "Build this test with -DENCODER_GLITCH_LIMIT=0");
 int main(void)
 {
     EncoderReading r;
@@ -180,6 +183,8 @@ int main(void)
     encoder_read(&r);
     assert(!r.valid && r.left_invalid == 2 && r.right_invalid == 1);
     assert(echo_calls == 5803 && definitions == 1);
+    assert(r.left_glitches == 2 && r.right_glitches == 1);
     puts("Encoder integration passed (shared IRQ, x4, late-edge race, genuine faults, first-fault capture).");
     return 0;
 }
+#endif
