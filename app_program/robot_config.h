@@ -110,6 +110,10 @@
 /* Onboard user button (Robo Pico and Maker Pi Pico): active LOW, to GND.
  * Pressed once to measure WHITE, then again to measure BLACK. */
 #define ROBOT_CAL_BUTTON_PIN 20
+/* Separate active-LOW user button to GND. Release then hold 1 second while
+ * fault-stopped to perform a full watchdog reboot; startup may re-arm drive.
+ * Not a run/stop switch, and not used by standalone encoder/motion tests. */
+#define ROBOT_ACK_BUTTON_PIN 21
 #define ROBOT_BUTTON_DEBOUNCE_MS 50u
 
 /* Set 1 to use log-derived WHITE/BLACK ADC counts immediately on boot;

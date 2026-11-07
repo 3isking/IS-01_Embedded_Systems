@@ -70,7 +70,7 @@ fixed.
 | GP18 | | |
 | GP19 | S4 | *reserved:* IMU INT1/DRDY — leave unconnected |
 | GP20 | S3 | onboard user button: line calibration (WHITE, then BLACK) |
-| GP21 | | |
+| GP21 | S2 | active-low fault acknowledgement: release, hold 1 s while fault-stopped; full reboot, normal startup may re-arm |
 | GP22 | | (Robo Pico buzzer; unused, beep disabled) |
 | GP26 | S3 | left IR (ADC0) |
 | GP27 | S3 | centre IR (ADC1) |

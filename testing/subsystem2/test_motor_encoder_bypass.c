@@ -36,6 +36,14 @@ static int physical_left, physical_right;
 static jmp_buf task_done;
 UW in_w(UW address) { assert(address == TIMER_TIMERAWL); return clock_ms * 1000u; }
 UW robot_now_ms(void) { return clock_ms; }
+void fault_restart_init(void) {}
+void fault_restart_poll(bool eligible)
+{
+    if (eligible) {
+        assert(!physical_left && !physical_right);
+        assert(stop_bits && published_mode == ROBOT_FAULT_STOP);
+    }
+}
 bool motor_claim_owner(void) { return true; }
 void robot_set_motor_task(ID id) { assert(id == 1); }
 void robot_set_armed(void) {}

@@ -59,6 +59,10 @@ done
     "$root/testing/subsystem2/test_encoder_snapshot_retry.c" -o "$work/test_encoder_snapshot_retry"
 "$work/test_encoder_snapshot_retry"
 
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/testing/host" \
+    "$root/testing/subsystem2/test_fault_restart.c" -o "$work/test_fault_restart"
+"$work/test_fault_restart"
+
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror \
     "$root/testing/subsystem2/test_motion_test.c" \
     "$root/app_program/subsystem2/motion_test.c" -o "$work/test_motion"

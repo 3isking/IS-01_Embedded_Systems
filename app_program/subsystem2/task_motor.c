@@ -9,6 +9,7 @@
 #include "motion_test.h"
 #include "encoder_motor_control.h"
 #include "encoder_snapshot_retry.h"
+#include "fault_restart.h"
 
 #if ROBOT_MOTION_TEST && !ROBOT_ULTRASONIC_STOP_ENABLE
 #error "Powered motion test requires ultrasonic protection"
@@ -40,6 +41,7 @@ void motor_task(INT stacd, void *exinf)
     }
     robot_set_motor_task(tk_get_tid());
     motor_stop();
+    if (!ROBOT_MOTION_TEST) fault_restart_init();
 #if !ROBOT_ENCODER_FEEDBACK_ENABLE
     diagnostic_send(&(RobotDiagnostic){.kind = DIAG_ENCODER_BYPASS});
 #endif
@@ -206,6 +208,13 @@ void motor_task(INT stacd, void *exinf)
                     (W)enc.left_invalid, (W)enc.right_invalid}});
         }
         (void)robot_publish_motor(&motor, decision.mode, max_gap, misses);
+        if (!ROBOT_MOTION_TEST) {
+            /* Only actual latched fault stops can be acknowledged. A transient
+             * encoder retry, line wait or obstacle hold cannot restart us. */
+            fault_restart_poll(decision.mode == ROBOT_FAULT_STOP &&
+                !decision.left_duty && !decision.right_duty &&
+                robot_stop_latched() != 0 && !robot_scan_active());
+        }
         runtime_end(&runtime_motor, work_start, in_w(TIMER_TIMERAWL));
         robot_wait_period(now, ROBOT_MOTOR_PERIOD_MS, TRUE);
     }
