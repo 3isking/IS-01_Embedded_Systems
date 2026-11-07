@@ -55,6 +55,9 @@ int telem_net_event_json(char *buf, int max)
     assert(event_len < (unsigned)max);
     memset(buf, 'A' + (int)event_count, event_len); return (int)event_len;
 }
+int telem_net_barcode(char *buf, int max) { (void)buf; (void)max; return 0; }
+int telem_net_log_peek(char *buf, int max) { (void)buf; (void)max; return 0; }
+int telem_net_log_consume(int size) { (void)size; return 1; }
 #include "../../lib/liblwip/sysdepend/pico_rp2040/mqtt_utk.c"
 int main(void)
 {

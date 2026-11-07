@@ -5,6 +5,27 @@ int main(void)
 {
     assert(telemetry_init() == E_OK);
     char packet[TELEM_JSON_MAX];
+    /* Full-sized debug records and ramp reports must have live queues. */
+    BarcodeDebug debug = {.kind = BARCODE_DEBUG_STATUS, .raw = 1234};
+    telem_barcode_debug(&debug);
+    assert(queues[mbf_barcode_debug].count == 1);
+    telem_barcode_debug_drain();
+    assert(queues[mbf_barcode_debug].count == 0);
+    telem_ramp_complete(42, 0);
+    telem_ramp_fault(1, 1000, 20, 0);
+    telem_ramp_recovered();
+    telem_ramp_unavailable(0, 1, 0, 0, 1000, 0, 1, 0);
+    assert(queues[mbf_ramp].count == 4);
+    telem_ramp_drain();
+    assert(queues[mbf_ramp].count == 0);
+    /* Decoded results survive debug queue overload and are NUL terminated. */
+    for (unsigned i = 0; i < 40; ++i) telem_barcode_debug(&debug);
+    assert(barcode_debug_dropped > 0);
+    telem_barcode("ABC123");
+    assert(telem_net_barcode(packet, 1) == 0);
+    assert(telem_net_barcode(packet, sizeof(packet)) == 6);
+    assert(strcmp(packet, "ABC123") == 0);
+    assert(telem_net_barcode(packet, sizeof(packet)) == 0);
     assert(telem_net_status_json(packet, sizeof(packet)) == 0);
     telem_net_connected(1);
     assert(network_updates == 0); /* network callback never locks RobotState */

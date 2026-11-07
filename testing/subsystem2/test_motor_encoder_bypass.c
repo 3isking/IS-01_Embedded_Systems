@@ -26,7 +26,8 @@ void tk_ext_tsk(void);
 
 enum { INVALID_ENCODER, INVALID_AT_BOOT, TURN_INVALID, STALL_ENCODER, REVERSE_ENCODER,
        BLOCKED_RANGE, BAD_RANGE, STALE_RANGE, BAD_LINE, STALE_LINE,
-       SYSTEM_STOP, CONTROL_GAP, DRIVER_REJECT };
+       SYSTEM_STOP, CONTROL_GAP, DRIVER_REJECT,
+       SNAPSHOT_ONCE, SNAPSHOT_RECOVER, SNAPSHOT_TIMEOUT, SNAPSHOT_THEN_CAPTURE };
 static unsigned scenario, movement_calls, bypass_notices;
 static UW clock_ms;
 static UB stop_bits, published_mode;
@@ -62,6 +63,16 @@ void encoder_read(EncoderReading *out)
     if (scenario == REVERSE_ENCODER && clock_ms >= 600) {
         out->left_count = -(W)(clock_ms - 600);
         out->right_count = (W)(clock_ms - 600);
+    }
+    if (scenario >= SNAPSHOT_ONCE) {
+        *out = (EncoderReading){.valid = TRUE, .read_status = ENCODER_READ_OK,
+            .left_count = (W)(clock_ms * 2u), .right_count = (W)(clock_ms * 2u)};
+        bool busy = clock_ms >= 700 &&
+            ((scenario == SNAPSHOT_ONCE || scenario == SNAPSHOT_THEN_CAPTURE) ? clock_ms < 710 :
+             scenario == SNAPSHOT_RECOVER ? clock_ms < 750 : clock_ms < 770);
+        if (busy) *out = (EncoderReading){.read_status = ENCODER_READ_SNAPSHOT_BUSY};
+        if (scenario == SNAPSHOT_THEN_CAPTURE && clock_ms >= 710)
+            *out = (EncoderReading){.read_status = ENCODER_READ_CAPTURE_INVALID, .left_invalid = 1};
     }
     /* STALL_ENCODER intentionally returns valid but stationary counts. */
 }
@@ -106,6 +117,23 @@ ER robot_publish_motor(const RobotMotor *motor, UB mode, UW gap, UW misses)
     published = *motor;
     published_mode = mode;
     assert(physical_left == motor->left_duty && physical_right == motor->right_duty);
+#if ROBOT_ENCODER_FEEDBACK_ENABLE && !APP_TEST
+    if (scenario >= SNAPSHOT_ONCE && clock_ms >= 700) {
+        bool busy = (scenario == SNAPSHOT_ONCE || scenario == SNAPSHOT_THEN_CAPTURE) ? clock_ms < 710 :
+                    scenario == SNAPSHOT_RECOVER ? clock_ms < 750 : clock_ms < 770;
+        if (busy) {
+            assert(!physical_left && !physical_right && !motor->measured_valid);
+            assert(motor->left_count == 1380 && motor->right_count == 1380);
+            assert(motor->speed_mm_s == 0 && motor->distance_mm == 0);
+            if (clock_ms < 750) assert(!(stop_bits & ROBOT_FAULT_MOTOR));
+        }
+        if ((scenario == SNAPSHOT_ONCE && clock_ms == 710) ||
+            (scenario == SNAPSHOT_RECOVER && clock_ms == 750)) {
+            assert(motor->measured_valid && motor->speed_mm_s == 0);
+            assert(!(stop_bits & ROBOT_FAULT_MOTOR));
+        }
+    }
+#endif
     return E_OK;
 }
 void robot_wait_period(UW start, UW period, BOOL interruptible)
@@ -174,6 +202,24 @@ int main(void)
     run(DRIVER_REJECT);
     assert(published_mode == ROBOT_FAULT_STOP && (stop_bits & ROBOT_FAULT_MOTOR));
     assert(!physical_left && !physical_right);
+#endif
+    run(SNAPSHOT_ONCE);
+    assert(published_mode == ROBOT_FOLLOWING && !stop_bits && movement_calls > 0);
+    run(SNAPSHOT_RECOVER);
+    assert(published_mode == ROBOT_FOLLOWING && !stop_bits && movement_calls > 0);
+    run(SNAPSHOT_TIMEOUT);
+#if ROBOT_ENCODER_FEEDBACK_ENABLE
+    assert(published_mode == ROBOT_FAULT_STOP && (stop_bits & ROBOT_FAULT_MOTOR));
+    assert(!physical_left && !physical_right);
+#else
+    assert(published_mode == ROBOT_FOLLOWING && !stop_bits);
+#endif
+    run(SNAPSHOT_THEN_CAPTURE);
+#if ROBOT_ENCODER_FEEDBACK_ENABLE
+    assert(published_mode == ROBOT_FAULT_STOP && (stop_bits & ROBOT_FAULT_MOTOR));
+    assert(!physical_left && !physical_right);
+#else
+    assert(published_mode == ROBOT_FOLLOWING && !stop_bits);
 #endif
     printf("Motor task encoder feedback=%u passed (fault policy, steering, stops, odometry validity).\n",
            (unsigned)ROBOT_ENCODER_FEEDBACK_ENABLE);

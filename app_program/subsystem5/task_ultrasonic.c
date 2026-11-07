@@ -285,6 +285,7 @@ EXPORT void us_task(INT stacd, void *exinf)
 	US_READING	r;
 	ER		er;
 	ER		last_er = E_OK;
+	UW		err_run = 0, print_div = 0;
 	UH		code, filt = S5_DIST_BAD;
 	UB		err;
 	UB		state = S5_ST_INIT, new_state;

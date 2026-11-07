@@ -3,6 +3,7 @@
 #include "../subsystem5/drv_ultrasonic.h"
 #include "../subsystem5/s5_config.h"
 #include "../subsystem2/encoder_decode.h"
+#include "../subsystem2/drv_encoder.h"
 #if TK_SUPPORT_SMP
 #include <tk/smp.h>
 #endif
@@ -53,9 +54,17 @@ static void print_record(const RobotDiagnostic *r)
         tm_printf((UB*)"ODO: left=%d right=%d distance=%d mm speed=%d mm/s yaw=%d mdeg valid=%u invalid=%u/%u\n",
             v[0], v[1], v[2], v[3], v[4], (UW)v[5], (UW)v[6], (UW)v[7]);
         break;
-    case DIAG_ENCODER_FAULT:
-        tm_printf((UB*)"MOTOR: encoder feedback stop reason=%u (1 invalid, 2 stall, 3 wrong direction)\n", (UW)v[0]);
+    case DIAG_ENCODER_FAULT: {
+        static const char *const status[] = {
+            "NOT_READY", "OK", "CAPTURE_INVALID", "SNAPSHOT_BUSY"
+        };
+        const char *read = v[3] >= 0 && v[3] < 4 ? status[v[3]] : "UNKNOWN";
+        BOOL coherent = v[3] == ENCODER_READ_OK || v[3] == ENCODER_READ_CAPTURE_INVALID;
+        tm_printf((UB*)"MOTOR: encoder feedback stop reason=%u (1 invalid, 2 stall, 3 wrong direction) t=%u ms valid=%u read=%s counters=%s invalid_left=%u invalid_right=%u count_left=%d count_right=%d\n",
+            (UW)v[0], (UW)v[1], (UW)v[2], read, coherent ? "VALID" : "UNAVAILABLE",
+            (UW)v[4], (UW)v[5], v[6], v[7]);
         break;
+    }
     case DIAG_ENCODER_BYPASS:
         tm_printf((UB*)"WARNING: ENCODER FEEDBACK DISABLED -- open-loop mode; no encoder invalid/stall/wrong-direction stops or sync trim. Bad odometry remains invalid.\n");
         break;

@@ -6,7 +6,12 @@
 #include "robot_state.h"
 #include "robot_config.h"
 
+#if ROBOT_ENCODER_POWER_TEST && (ROBOT_ENCODER_CALIBRATION || ROBOT_ULTRASONIC_DEBUG_ONLY || ROBOT_STRAIGHT_TEST || ROBOT_MOTION_TEST)
+#error "Encoder power test must be the only diagnostic mode"
+#endif
+
 IMPORT void encoder_calibration_task(INT stacd, void *exinf);
+IMPORT void encoder_power_test_task(INT stacd, void *exinf);
 
 EXPORT ID app_start_task(FP entry, PRI pri, UW prc, const char *name)
 {
@@ -49,7 +54,14 @@ EXPORT INT usermain(void)
         gpio_set_val(pin, 0);
         gpio_set_pin(pin, GPIO_MODE_OUT);
     }
-#if ROBOT_ENCODER_CALIBRATION
+#if ROBOT_ENCODER_POWER_TEST
+    /* Dedicated core-0 owner: no autonomous motor, range, IR or scan tasks. */
+    ER er = robot_state_init();
+    if (er < E_OK) startup_failed("encoder power test state", er);
+    ID tid = app_start_task((FP)encoder_power_test_task, 10, TP_PRC1,
+                           "encoder_power_test");
+    if (tid < E_OK) startup_failed("encoder power test task", tid);
+#elif ROBOT_ENCODER_CALIBRATION
     /* Dedicated GPIO IRQ owner; ultrasonic is deliberately not started.
      * Motor pins stay SIO LOW and the motor driver is never initialized. */
     ID tid = app_start_task((FP)encoder_calibration_task, 10, TP_PRC1,

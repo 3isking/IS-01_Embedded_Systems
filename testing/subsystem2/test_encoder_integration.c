@@ -97,6 +97,9 @@ static void move(unsigned a, unsigned b, unsigned next)
 }
 int main(void)
 {
+    EncoderReading r;
+    encoder_read(&r);
+    assert(!r.valid && r.read_status == ENCODER_READ_NOT_READY);
     assert(app_gpio_irq_register(fake_echo) == E_OK);
     assert(encoder_init() == E_OK);
     assert(encoder_init() == E_OK);
@@ -107,15 +110,25 @@ int main(void)
     assert(handler_count == 2); /* idempotent registration does not duplicate capture */
     assert((enables[0] & LEFT_EDGES) == LEFT_EDGES);
     assert((enables[2] & RIGHT_EDGES) == RIGHT_EDGES);
-    EncoderReading r;
-    const unsigned left[] = {1, 3, 2, 0}, right[] = {2, 3, 1, 0};
+    /* Force a writer-in-progress: bounded read must identify unavailable
+     * counters rather than claiming a captured transition fault. */
+    ++sequence;
+    encoder_read(&r);
+    assert(!r.valid && r.read_status == ENCODER_READ_SNAPSHOT_BUSY);
+    assert(r.left_invalid == 0 && r.right_invalid == 0);
+    ++sequence;
+    /* Exercise normalised forward for the configured physical wiring signs. */
+    const unsigned positive[] = {1, 3, 2, 0}, negative[] = {2, 3, 1, 0};
+    const unsigned *left = LEFT_ENCODER_FORWARD_SIGN == 1 ? positive : negative;
+    const unsigned *right = RIGHT_ENCODER_FORWARD_SIGN == 1 ? positive : negative;
     for (unsigned cycle = 0; cycle < 725; ++cycle)
         for (unsigned i = 0; i < 4; ++i) {
             move(4, 5, left[i]); move(16, 17, right[i]);
         }
     core = 1; /* coherent snapshot from motor-control core */
     encoder_read(&r);
-    assert(r.valid && r.left_count == 2900 && r.right_count == 2900);
+    assert(r.valid && r.read_status == ENCODER_READ_OK);
+    assert(r.left_count == 2900 && r.right_count == 2900);
     assert(encoder_centre_mm(r.left_count, r.right_count) == 197);
     assert(encoder_heading_mdeg(r.left_count, r.right_count) == 0);
     assert(encoder_centre_mm(-2900, -2900) == -197);
@@ -133,11 +146,11 @@ int main(void)
     inject_edge_on_ack = TRUE;
     registered(13);
     encoder_read(&r);
-    assert(r.valid && r.left_count == 2901 && r.left_invalid == 0);
+    assert(r.valid && r.left_count == 2900 + LEFT_ENCODER_FORWARD_SIGN && r.left_invalid == 0);
     assert(raw[0] == (8u << (4u * 4u)));
     registered(13);
     encoder_read(&r);
-    assert(r.valid && r.left_count == 2902 && raw[0] == 0);
+    assert(r.valid && r.left_count == 2900 + 2 * LEFT_ENCODER_FORWARD_SIGN && raw[0] == 0);
     move(4, 5, 2);
     move(4, 5, 0);
     EncoderCaptureFault fault;
@@ -147,11 +160,12 @@ int main(void)
     assert(!encoder_capture_fault(0, NULL));
     move(4, 5, 3); /* genuinely coalesced two-bit jump still invalidates odometry */
     encoder_read(&r);
-    assert(!r.valid && r.left_invalid == 1 && r.right_invalid == 0);
+    assert(!r.valid && r.read_status == ENCODER_READ_CAPTURE_INVALID);
+    assert(r.left_invalid == 1 && r.right_invalid == 0);
     assert(encoder_capture_fault(0, &fault));
     assert(fault.timestamp_us == 12345 && fault.previous_phase == 0 &&
            fault.captured_phase == 3 && fault.causes == ENCODER_CAPTURE_PHASE_JUMP &&
-           fault.count_before == 2904 && fault.edge_bits == (LEFT_EDGES & 0x88888888u));
+           fault.count_before == 2900 + 4 * LEFT_ENCODER_FORWARD_SIGN && fault.edge_bits == (LEFT_EDGES & 0x88888888u));
     /* Both polarities captured on A/B remain faults, not invented counts.
      * Preserve the FIRST capture even if subsequent noise changes the cause. */
     time_us += 10;

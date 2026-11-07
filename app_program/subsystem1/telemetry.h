@@ -12,6 +12,7 @@ enum { TELEM_EVT_OBSTACLE = 1, TELEM_EVT_CLEAR, TELEM_EVT_STALL,
 
 IMPORT ER telemetry_init(void);
 IMPORT void telem_log(UB src, UB evt, H value);
+IMPORT void telem_barcode(const char *text); /* decoded text; independent of debug */
 IMPORT void telem_barcode_debug(const BarcodeDebug *record);
 IMPORT void telem_barcode_debug_drain(void); /* low-priority task only */
 /* Ramp results and low-rate health notices have a dedicated bounded queue,

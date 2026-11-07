@@ -16,10 +16,23 @@
 /* Temporary hand-rotation encoder calibration: no motor or sensor tasks.
  * Reset the board to zero counts. Set 0 to restore normal operation. */
 #define ROBOT_ENCODER_CALIBRATION 0
+/* WHEELS LIFTED ONLY: LEFT, RIGHT, BOTH 16/16, then BOTH 16/20 diagnostic.
+ * GP20 is hold-to-run; no navigation/range protection runs in this mode.
+ * Restore 0 for normal navigation. Signal-pair swap is metadata, NOT pin remapping. */
+#define ROBOT_ENCODER_POWER_TEST 0
+#define ROBOT_ENCODER_TEST_PAIRS_SWAPPED 0
+#if ROBOT_ENCODER_TEST_PAIRS_SWAPPED != 0 && ROBOT_ENCODER_TEST_PAIRS_SWAPPED != 1
+#error "ROBOT_ENCODER_TEST_PAIRS_SWAPPED must be 0 or 1"
+#endif
 /* Optional one-shot GP20-armed validation. 0 restores line following with
  * encoder feedback; distance/angle and feedback tuning live in motor_config.h. */
 #define ROBOT_MOTION_TEST 0
 #define ROBOT_DRIVE_ENABLE 1
+/* Serial movement-debug profile; 0 restores all serial categories.
+ * Does not change sensor operation, safety checks or MQTT logging. */
+#ifndef ROBOT_MOVEMENT_SERIAL_ONLY
+#define ROBOT_MOVEMENT_SERIAL_ONLY 1
+#endif
 /* Encoder feedback restored: 1 enables sync trim and invalid-feedback,
  * stall and wrong-direction stops. 0 is a temporary open-loop bypass only;
  * it does not repair faulty encoders. TEST=1 always inhibits PWM. */
@@ -66,7 +79,7 @@
 #define ROBOT_SHARP_OUTER_DUTY 24 /* outer wheel on steep bend; reduced from 30 */
 #define ROBOT_SHARP_BOOST_MAX 2 /* sustained bend peaks at 26%, previously 33% */
 /* Slower drive profile, retaining the latest local drive-test tuning. */
-#define ROBOT_STEER_MIN_DUTY 18 /* weakest edge: 36% outer / 0% inner */
+#define ROBOT_STEER_MIN_DUTY 12 /* minimum trim must not exceed ROBOT_STEER_DUTY */
 #define ROBOT_SHARP_ERROR 300 /* engage tight pivot at 30% differential, not 60% */
 #define ROBOT_JUNCTION_OBSERVE_MS 150u /* straight observation before committing to an edge turn */
 #define ROBOT_CROSSING_MAX_MS 250u /* straight over both-black; stop if it persists */

@@ -229,6 +229,7 @@ void line_sensors_task(INT stacd, void *exinf)
                 /* Results have their own priority queue, independent of
                  * optional per-edge barcode debug traffic. */
                 telem_log(TELEM_SRC_BARCODE, TELEM_EVT_BARCODE, (H)barcode.length);
+                telem_barcode(barcode.text);
                 RobotDiagnostic result = {.kind = DIAG_BARCODE};
                 _Static_assert(CODE39_MAX_TEXT + 1 <= sizeof(result.data.text),
                                "Barcode diagnostic text too small");

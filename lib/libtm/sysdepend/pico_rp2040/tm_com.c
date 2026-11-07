@@ -89,12 +89,16 @@ IMPORT void tm_usb_console_put(const UB *buf, INT size);
 
 /* Optional application sink. No network or RTOS waits in the console path. */
 extern void telem_console_write(const unsigned char *, int) __attribute__((weak));
+extern int telem_serial_allowed(const unsigned char *, int) __attribute__((weak));
 
 EXPORT	void	tm_snd_dat( const UB* buf, INT size )
 {
 #if TM_MQTT
 	if (telem_console_write) telem_console_write(buf, size);
 #endif
+	/* Filter serial only: retain full network logs and default to unfiltered
+	 * output when no application policy is linked. No locks or waits here. */
+	if (telem_serial_allowed && !telem_serial_allowed(buf, size)) return;
 #if TM_CONSOLE_USB_CDC && TM_SERIAL_OUTPUT
 	tm_usb_console_put(buf, size);
 #endif

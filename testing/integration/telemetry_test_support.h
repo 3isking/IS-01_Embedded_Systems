@@ -6,6 +6,9 @@
 #include <string.h>
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
+/* These telemetry tests are single-threaded. */
+#define DI(state) ((state) = 0u)
+#define EI(state) ((void)(state))
 #define ROBOT_STATE_H
 #include "../../app_program/robot_model.h"
 

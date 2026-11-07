@@ -8,6 +8,7 @@
 #include "encoder_odometry.h"
 #include "motion_test.h"
 #include "encoder_motor_control.h"
+#include "encoder_snapshot_retry.h"
 
 #if ROBOT_MOTION_TEST && !ROBOT_ULTRASONIC_STOP_ENABLE
 #error "Powered motion test requires ultrasonic protection"
@@ -19,6 +20,8 @@ void motor_task(INT stacd, void *exinf)
     RobotControl control = {0};
     MotionTest motion_test = {0};
     EncoderMotorControl encoder_control = {0};
+    EncoderSnapshotRetry snapshot_retry = {0};
+    bool snapshot_timeout_reported = false;
     UINT last_test_phase = 255, reported_encoder_faults = 0;
     if (ROBOT_MOTION_TEST) {
         gpio_set_pin(ROBOT_CAL_BUTTON_PIN, GPIO_MODE_IN);
@@ -52,6 +55,13 @@ void motor_task(INT stacd, void *exinf)
 
         EncoderReading enc;
         encoder_read(&enc);
+        bool snapshot_busy = ROBOT_ENCODER_FEEDBACK_ENABLE &&
+                             enc.read_status == ENCODER_READ_SNAPSHOT_BUSY;
+        EncoderSnapshotAction snapshot_action =
+            encoder_snapshot_retry(&snapshot_retry, snapshot_busy, now);
+        /* Retry on later ticks, never spin or move on unavailable feedback.
+         * Stop before any state/diagnostic queue operations on this path. */
+        if (snapshot_busy) motor_stop();
         if (enc.left_invalid || enc.right_invalid) {
             for (unsigned wheel = 0; wheel < 2; ++wheel) {
                 UW bad = wheel ? enc.right_invalid : enc.left_invalid;
@@ -66,7 +76,17 @@ void motor_task(INT stacd, void *exinf)
         }
         RobotSnapshot snapshot;
         RobotDecision decision = {0, 0, ROBOT_FAULT_STOP, ROBOT_FAULT_SYSTEM};
-        if (ROBOT_MOTION_TEST) {
+        if (snapshot_busy) {
+            decision = (RobotDecision){0, 0, ROBOT_FAULT_STOP,
+                snapshot_action == ENCODER_SNAPSHOT_TIMEOUT ? ROBOT_FAULT_MOTOR : 0};
+            if (snapshot_action == ENCODER_SNAPSHOT_TIMEOUT && !snapshot_timeout_reported) {
+                snapshot_timeout_reported = diagnostic_send(&(RobotDiagnostic){
+                    .kind = DIAG_ENCODER_FAULT,
+                    .data.value = {EM_INVALID, (W)now, (W)enc.valid, (W)enc.read_status,
+                        (W)enc.left_invalid, (W)enc.right_invalid,
+                        enc.left_count, enc.right_count}});
+            }
+        } else if (ROBOT_MOTION_TEST) {
             BOOL snapshot_ok = robot_snapshot(&snapshot) == E_OK;
             BOOL clear = snapshot_ok && !robot_scan_active() &&
                 now - snapshot.range.timestamp_ms <= ROBOT_RANGE_MAX_AGE_MS &&
@@ -87,12 +107,14 @@ void motor_task(INT stacd, void *exinf)
             decision = robot_control_step(&control, &snapshot, now,
                                            ROBOT_DRIVE_ENABLE && !APP_TEST);
         }
-        if (!ROBOT_MOTION_TEST && ROBOT_ENCODER_FEEDBACK_ENABLE) {
+        if (!snapshot_busy && !ROBOT_MOTION_TEST && ROBOT_ENCODER_FEEDBACK_ENABLE) {
             decision = encoder_motor_apply(&encoder_control, decision, now,
                                             enc.left_count, enc.right_count, enc.valid);
             if (encoder_control.fault) {
                 diagnostic_send(&(RobotDiagnostic){.kind = DIAG_ENCODER_FAULT,
-                    .data.value = {(W)encoder_control.fault}});
+                    .data.value = {(W)encoder_control.fault, (W)now, (W)enc.valid,
+                        (W)enc.read_status, (W)enc.left_invalid, (W)enc.right_invalid,
+                        enc.left_count, enc.right_count}});
             }
         }
         if (ROBOT_ENCODER_FEEDBACK_ENABLE &&
@@ -142,8 +164,11 @@ void motor_task(INT stacd, void *exinf)
         RobotMotor motor = {.timestamp_ms = now,
             .left_duty = decision.left_duty, .right_duty = decision.right_duty,
             .measured_valid = false};
-        motor.left_count = enc.left_count;
-        motor.right_count = enc.right_count;
+        /* Busy/not-ready reads contain placeholders. Retain the last valid
+         * count values for display, explicitly marked unmeasured below. */
+        bool counters_available = enc.valid || enc.read_status == ENCODER_READ_CAPTURE_INVALID;
+        motor.left_count = counters_available ? enc.left_count : previous_left;
+        motor.right_count = counters_available ? enc.right_count : previous_right;
         motor.left_encoder_invalid = enc.left_invalid;
         motor.right_encoder_invalid = enc.right_invalid;
         motor.measured_valid = enc.valid;
@@ -162,8 +187,11 @@ void motor_task(INT stacd, void *exinf)
                 motor.speed_mm_s = (int16_t)speed;
             }
         }
-        previous_left = enc.left_count; previous_right = enc.right_count;
-        previous_encoder_ms = now;
+        if (enc.valid) {
+            previous_left = enc.left_count; previous_right = enc.right_count;
+            previous_encoder_ms = now;
+        }
+        /* Do not compute speed across an unavailable/invalid sample. */
         encoder_previous_valid = enc.valid;
         if (now - last_encoder_log >= 1000) {
             last_encoder_log = now;

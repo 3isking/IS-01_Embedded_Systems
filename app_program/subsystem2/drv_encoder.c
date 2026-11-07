@@ -105,6 +105,7 @@ void encoder_read(EncoderReading *out)
     if (!out) return;
     *out = (EncoderReading){0};
     if (!ready) return;
+    out->read_status = ENCODER_READ_SNAPSHOT_BUSY;
     /* Bounded seqlock read: never stall motor control under interrupt load. */
     for (unsigned attempt = 0; attempt < 8; ++attempt) {
         first = sequence;
@@ -119,6 +120,7 @@ void encoder_read(EncoderReading *out)
         out->right_count = (W)(RIGHT_ENCODER_FORWARD_SIGN == 1 ? right : 0u - right);
         out->left_invalid = bad_left; out->right_invalid = bad_right;
         out->valid = !(bad_left | bad_right);
+        out->read_status = out->valid ? ENCODER_READ_OK : ENCODER_READ_CAPTURE_INVALID;
         return;
     }
 }

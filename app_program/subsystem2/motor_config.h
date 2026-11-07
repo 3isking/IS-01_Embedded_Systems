@@ -17,8 +17,10 @@
 #define MOTOR_TRACK_WIDTH_MM 100u
 #define LEFT_ENCODER_COUNTS_PER_REV 2900u
 #define RIGHT_ENCODER_COUNTS_PER_REV 2900u
-#define LEFT_ENCODER_FORWARD_SIGN 1
-#define RIGHT_ENCODER_FORWARD_SIGN (-1)
+/* Powered wheels-lifted check: both physical forward rotations previously
+ * produced negative normalised counts. Inverted signs restore forward > 0. */
+#define LEFT_ENCODER_FORWARD_SIGN (-1)
+#define RIGHT_ENCODER_FORWARD_SIGN 1
 
 /* Encoder motor feedback tuning. Geometry/counts above are the calibration
  * authority; leave these enabled for normal driving. Trim is PWM percentage

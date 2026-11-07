@@ -54,12 +54,10 @@ static void telem_timeout(void *arg);
 
 static void publish_done_cb(void *arg, err_t result)
 {
-	static err_t last_result = ERR_OK;
 	(void)arg;
 	if(result != ERR_OK) {
 		telem_net_publish_failed(); /* never print from a network callback */
 	}
-	last_result = result;
 }
 
 static void heartbeat_timeout(void *arg)
@@ -92,6 +90,8 @@ static void telem_timeout(void *arg)
 	char buf[TELEM_JSON_MAX];
 	static char pending_event[TELEM_EVENT_JSON_MAX];
 	static int pending_len;
+	static char barcode_pending[33];
+	static int barcode_length, log_pending_consume;
 	unsigned int start = telem_net_clock_us(), bytes = 0;
 	int len;
 	(void)arg;
@@ -130,7 +130,7 @@ static void telem_timeout(void *arg)
 		/* Best-effort serial mirror. On output-ring backpressure retain the
 		 * chunk for next tick. No completion callback that prints errors:
 		 * logging a log-publish failure would feed the console back to itself. */
-		for(n = 0; n < MQTT_UTK_LOG_MAX; n++) {
+		for(int n = 0; n < MQTT_UTK_LOG_MAX; n++) {
 			if(log_pending_consume) {
 				if(!telem_net_log_consume(log_pending_consume)) break;
 				log_pending_consume = 0;
