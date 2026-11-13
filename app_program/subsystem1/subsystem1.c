@@ -20,7 +20,8 @@ static void nav_status_task(INT stacd, void *exinf)
 {
     (void)stacd; (void)exinf;
     static const char *const modes[] = {
-        "INITIALISING", "DISARMED", "FOLLOWING", "LINE_WAIT", "OBSTACLE_HOLD", "FAULT_STOP"
+        "INITIALISING", "DISARMED", "FOLLOWING", "LINE_WAIT", "OBSTACLE_HOLD", "FAULT_STOP",
+        "BYPASSING"
     };
     static const char *const lines[] = {"INIT", "FOUND", "LOST", "BOTH_BLACK", "FAULT"};
     static const char *const ranges[] = {"INIT", "CLEAR", "BLOCKED", "FAULT"};
@@ -109,6 +110,7 @@ static void nav_status_task(INT stacd, void *exinf)
                       (UINT)!!(s.terrain.flags & TERRAIN_VALID), (UINT)s.terrain.faults,
                       (UINT)(now - s.terrain.timestamp_ms));
 #endif
+#if ROBOT_NAV_LOG
             const char *mode = s.mode < sizeof(modes) / sizeof(modes[0]) ? modes[s.mode] : "?";
             const char *line = s.line.state < sizeof(lines) / sizeof(lines[0]) ? lines[s.line.state] : "?";
             const char *range = s.range.state < sizeof(ranges) / sizeof(ranges[0]) ? ranges[s.range.state] : "?";
@@ -146,8 +148,11 @@ static void nav_status_task(INT stacd, void *exinf)
                       (UINT)s.range.distance_cm, range, (UINT)s.range.error,
                       (UINT)(now - s.range.timestamp_ms), (UINT)(now - s.motor.timestamp_ms),
                       (UINT)s.motor_gap_max_ms);
+#else
+            (void)now; (void)modes; (void)lines; (void)ranges;
+#endif
         } else {
-            tm_printf((UB*)"NAV: snapshot unavailable (%d); retrying next second\n", (INT)er);
+            if (ROBOT_NAV_LOG) tm_printf((UB*)"NAV: snapshot unavailable (%d); retrying next second\n", (INT)er);
         }
         tk_dly_tsk(100);
     }

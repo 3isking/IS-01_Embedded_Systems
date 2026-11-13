@@ -27,6 +27,7 @@
 #include "../robot_state.h"
 #include "../robot_config.h"
 #include "../subsystem1/diagnostics.h"
+#include "../subsystem1/telemetry.h"
 
 /* Integrated robot: subsystem 5's pins must match the team pin map.
    S5_BENCH = 1 (Maker Pi Pico bench pins) skips the check, with a warning. */
@@ -53,6 +54,7 @@ IMPORT void	s5_beep(INT n);
 LOCAL S5_SCAN	scan_buf;		/* static: keeps 230 bytes off the stack */
 LOCAL BOOL	servo_ok;
 LOCAL UW obstacle_scan_count;
+LOCAL UW last_scan_ms;			/* when the last scan finished */
 
 LOCAL void do_scan(const char *why)
 {
@@ -95,26 +97,77 @@ LOCAL void do_scan(const char *why)
 	tm_printf((UB*)"scan: completed (%s) -- sensor centred, servo pulses off\n", why);
 	if (er == E_OK) {
 		er = scan_analyse(&scan_buf);
-		if (er == E_OK) {
-			scan_buf.side = scan_choose_side(&scan_buf);
-		} else {
-			if (er == E_NOEXS) {
-				tm_printf((UB*)"scan: nothing within %d cm in the car's path\n",
-					  S5_SCAN_OBJ_MAX_CM);
-			}
-			scan_buf.valid = 0; /* no usable geometry to report */
+		if (er == E_NOEXS) {
+			tm_printf((UB*)"scan: nothing within %d cm in the car's path\n",
+				  S5_SCAN_OBJ_MAX_CM);
 		}
 	}
+	/* FR9 decision only: LEFT / RIGHT / NONE plus the reason.  The car
+	 * stays in OBSTACLE_HOLD; nothing here authorizes motion. */
+	(void)scan_decide(&scan_buf, er);
+	if (er != E_OK) {
+		scan_buf.valid = 0; /* no usable geometry to report */
+	}
 	++obstacle_scan_count;
+	{
+		SYSTIM t;
+		tk_get_tim(&t);
+		last_scan_ms = t.lo;
+	}
+	tm_printf((UB*)"DECISION: obstacle #%u -> %s (%s) | clear L %u R %u cm,"
+		  " need %u | shift %u cm\n",
+		  obstacle_scan_count,
+		  scan_buf.side == S5_SIDE_LEFT ? "LEFT" :
+		  scan_buf.side == S5_SIDE_RIGHT ? "RIGHT" : "NONE (stay stopped)",
+		  obstacle_why_str(scan_buf.why),
+		  (UINT)scan_buf.clear_left_cm, (UINT)scan_buf.clear_right_cm,
+		  (UINT)(S5_CAR_WIDTH_CM + 2 * S5_BYPASS_CLEAR_CM),
+		  (UINT)scan_buf.shift_cm);
+	{
+		RobotObstacle ob = {
+			.timestamp_ms = robot_now_ms(),
+			.count = (uint16_t)obstacle_scan_count,
+			.side = scan_buf.side, .why = scan_buf.why,
+			.closest_cm = scan_buf.closest_cm,
+			.closest_deg = (int8_t)scan_buf.closest_deg,
+			.width_cm = scan_buf.valid ? scan_buf.width_cm : 0,
+			.clear_left_cm = scan_buf.clear_left_cm,
+			.clear_right_cm = scan_buf.clear_right_cm,
+			.shift_cm = scan_buf.shift_cm };
+		(void)robot_publish_obstacle(&ob);
+		/* Status JSON is at its size bound: send the decision as events */
+		telem_log(TELEM_SRC_ULTRA, TELEM_EVT_SIDE, (H)scan_buf.side);
+		telem_log(TELEM_SRC_ULTRA, TELEM_EVT_WHY, (H)scan_buf.why);
+	}
 	if (scan_buf.valid) {
-		tm_printf((UB*)"WIDTH: obstacle #%u estimated width=%u cm, distance=%u cm, scan=%u ms\n",
-			  obstacle_scan_count, (UINT)scan_buf.width_cm,
+		tm_printf((UB*)"WIDTH: obstacle #%u estimated width=%s%u cm, distance=%u cm, scan=%u ms\n",
+			  obstacle_scan_count, scan_buf.clipped ? ">=" : "", (UINT)scan_buf.width_cm,
 			  (UINT)scan_buf.closest_cm, scan_buf.duration_ms);
 	} else {
 		tm_printf((UB*)"WIDTH: obstacle #%u unavailable -- incomplete edges or invalid readings\n",
 			  obstacle_scan_count);
 	}
 	// scan_print(&scan_buf);
+#if S5_SCAN_POINTS_LOG
+	{
+		/* Compact raw points "deg:cm" (0 = bad echo, 511 = nothing), up
+		 * to 12 per line: shows WHY a side reads as a wall or as open. */
+		UB line[128];
+		INT len = 0;
+		UW i;
+		for (i = 0; i < scan_buf.n; i++) {
+			if (len == 0) {
+				len = tm_sprintf(line, (UB*)"SCAN PTS #%u:", obstacle_scan_count);
+			}
+			len += tm_sprintf(line + len, (UB*)" %d:%u",
+					  (INT)scan_buf.pt[i].deg, (UINT)scan_buf.pt[i].dist_cm);
+			if ((i % 12) == 11 || i + 1 == scan_buf.n) {
+				tm_printf((UB*)"%s\n", line);
+				len = 0;
+			}
+		}
+	}
+#endif
 	s5_publish_scan(&scan_buf);
 	/* Forward range remains BLOCKED until fresh centred pings clear it.
 	 * No scan side measurement is ever published as forward clearance. */
@@ -445,7 +498,10 @@ EXPORT void us_task(INT stacd, void *exinf)
 			}
 			state = new_state;
 #if S5_USE_SCAN && S5_SCAN_ON_BLOCK && !ROBOT_MOTION_TEST
-			if (state == S5_ST_BLOCKED) {
+			/* While the motor task drives around an obstacle, the sensor
+			 * sees things beside the car: never scan then (the bypass
+			 * pauses on BLOCKED itself). Rescan below once it ends. */
+			if (state == S5_ST_BLOCKED && !robot_bypass_active()) {
 				/* flg_obstacle stays BLOCKED during the scan (safe) */
 				do_scan("obstacle");
 				/* Never mix off-axis/old forward samples with post-scan data. */
@@ -459,6 +515,42 @@ EXPORT void us_task(INT stacd, void *exinf)
 			}
 #endif
 		}
+#if S5_USE_SCAN && S5_SCAN_ON_BLOCK && !ROBOT_MOTION_TEST
+		{
+			/* Bypass ended (done or aborted) with the path still blocked:
+			 * there is no new BLOCKED transition, so scan again here to
+			 * get a fresh decision from the new position. */
+			static BOOL bypass_was_active;
+			static UW rescans;
+			BOOL bp = robot_bypass_active();
+			const char *again = NULL;
+
+			if (state != S5_ST_BLOCKED) {
+				rescans = 0;		/* new blocked episode next time */
+			} else if (bypass_was_active && !bp) {
+				again = "after bypass";
+			} else if (!bp && servo_ok && obstacle_scan_count > 0 &&
+				   scan_buf.side == S5_SIDE_NONE &&
+				   rescans < S5_SCAN_RESCAN_MAX &&
+				   (UW)(now.lo - last_scan_ms) >= S5_SCAN_RESCAN_MS) {
+				/* Last decision was "stay" and the path is still
+				 * blocked: look again rather than wait forever. */
+				++rescans;
+				again = "still blocked";
+			}
+			if (again != NULL) {
+				do_scan(again);
+				win_n = 0;
+				win_i = 0;
+				clear_run = 0;
+				tk_get_tim(&now);
+				last_valid_ms = now.lo;
+				skip_period = TRUE;
+				next_ms = now.lo;
+			}
+			bypass_was_active = bp;
+		}
+#endif
 
 		/* --- 5. debug output --- */
 		if (er == US_OK) {

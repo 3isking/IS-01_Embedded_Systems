@@ -11,6 +11,7 @@
 #define SCAN_H
 
 #include "subsystem5.h"		/* settings: s5_config.h section 7 */
+#include "obstacle_decision.h"	/* FR9 side decision (pure policy) */
 
 #define S5_SCAN_MAX_POINTS	48
 
@@ -23,6 +24,9 @@ typedef struct {
 	B	deg;		/* servo angle, left negative */
 	UH	dist_cm;	/* 9-bit code: 0 bad, 511 nothing */
 } S5_SCAN_POINT;
+
+#define S5_CLIP_LEFT		1	/* object runs past the left sweep end */
+#define S5_CLIP_RIGHT		2
 
 /* Bypass side */
 #define S5_SIDE_NONE		0	/* blocked or invalid: stay stopped */
@@ -44,7 +48,10 @@ typedef struct {
 	UH		width_cm;		/* beam-corrected + margin */
 	UH		clear_left_cm;		/* free sideways space beside it */
 	UH		clear_right_cm;
-	UB		side;			/* S5_SIDE_xxx, from scan_choose_side */
+	UB		side;			/* S5_SIDE_xxx, from scan_decide */
+	UB		why;			/* OBS_WHY_xxx: reason for side */
+	UB		clipped;		/* S5_CLIP_xxx: edge beyond the sweep */
+	UH		shift_cm;		/* sideways move to pass (0 if NONE) */
 	UW		t_ms;			/* when the scan finished */
 	UW		duration_ms;		/* how long it took (A15) */
 } S5_SCAN;
@@ -52,6 +59,9 @@ typedef struct {
 IMPORT ER	scan_run(S5_SCAN *s);		/* sweep + measure (blocking) */
 IMPORT ER	scan_analyse(S5_SCAN *s);	/* FR8 geometry, pure maths */
 IMPORT UB	scan_choose_side(const S5_SCAN *s); /* FR9 side or NONE */
+/* Fill side/why/shift_cm from the scan_analyse() result.  Decision only:
+   it never commands motion.  Returns the side (S5_SIDE_NONE = stay). */
+IMPORT UB	scan_decide(S5_SCAN *s, ER analyse_er);
 IMPORT void	scan_print(const S5_SCAN *s);	/* log for A14/A15 evidence */
 
 /* IF-S5-03: copy of the last completed scan (for Motor Control /

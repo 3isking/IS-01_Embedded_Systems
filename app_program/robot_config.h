@@ -30,6 +30,12 @@
 #define ROBOT_DRIVE_ENABLE 1
 /* Serial movement-debug profile; 0 restores all serial categories.
  * Does not change sensor operation, safety checks or MQTT logging. */
+/* 1 Hz "NAV:" status lines (mode, wait reason, duty, stops, IR/range ages).
+ * 0 = silent for debugging; robot behaviour, telemetry and every other serial
+ * category (BYPASS:, DECISION:, WIDTH:, faults) are unchanged. */
+#ifndef ROBOT_NAV_LOG
+#define ROBOT_NAV_LOG 0
+#endif
 #ifndef ROBOT_MOVEMENT_SERIAL_ONLY
 #define ROBOT_MOVEMENT_SERIAL_ONLY 1
 #endif
@@ -100,6 +106,40 @@
  * Hump calibration is stored in subsystem4/terrain_config.h (rest, 10/23 mm
  * ramp references). Encoder travel is not used for height. */
 #define ROBOT_MAX_HUMP_MM 0
+
+/* Obstacle bypass (FR9/FR10): after a scan picks LEFT/RIGHT, drive around the
+ * obstacle using encoder counts, then search for the line and resume following.
+ * Needs encoder feedback. 0 = scan + decide only, robot stays in OBSTACLE_HOLD.
+ * Forward legs still stop on BLOCKED; any fault aborts to zero duty. */
+#ifndef ROBOT_BYPASS_ENABLE
+#define ROBOT_BYPASS_ENABLE ROBOT_ENCODER_FEEDBACK_ENABLE /* on whenever encoders are */
+#endif
+#define ROBOT_BYPASS_ANGLE_MDEG 45000      /* pivot angle: 30, 45 or 60 deg */
+#define ROBOT_BYPASS_DUTY 16               /* forward legs (percent) */
+#define ROBOT_BYPASS_PIVOT_DUTY 18         /* in-place pivots need more torque */
+#define ROBOT_BYPASS_US_TO_AXLE_MM 100     /* PLACEHOLDER: ultrasonic face back to the wheel axle */
+#define ROBOT_BYPASS_MARGIN_MM 30          /* axle travels this far past the obstacle */
+#define ROBOT_BYPASS_DEFAULT_DEPTH_CM 10   /* obstacle depth if width unknown */
+#define ROBOT_BYPASS_MIN_PASS_MM 100
+#define ROBOT_BYPASS_MIN_SHIFT_CM 5        /* sideways move is clamped to MIN..MAX */
+#define ROBOT_BYPASS_MAX_SHIFT_CM 40
+#define ROBOT_BYPASS_SEARCH_MM 200         /* extra line search beyond the planned return */
+#define ROBOT_BYPASS_LINE_ERROR 500        /* |line error| this large = a sensor is on black */
+#define ROBOT_BYPASS_SENSOR_TO_AXLE_MM 70  /* PLACEHOLDER: GP26/GP27 IR sensors ahead of the wheel axle.
+                                              Measure it: too short -> ends beside the line */
+#define ROBOT_BYPASS_ALIGN_EXTRA_MDEG 30000 /* align pivots up to ANGLE + this looking for the tape */
+#define ROBOT_BYPASS_BLOCKED_MAX_MS 2000u  /* forward leg BLOCKED this long -> abort */
+#define ROBOT_BYPASS_PHASE_TIMEOUT_MS 6000u /* pivots; legs add length at MIN_SPEED */
+#define ROBOT_BYPASS_MIN_SPEED_MM_S 20     /* slowest believable leg speed */
+#define ROBOT_BYPASS_FRESH_WAIT_MS 1000u  /* wait for a fresh forward ping after the scan */
+#define ROBOT_BYPASS_DECISION_MAX_AGE_MS 1500u /* only act on a fresh scan decision */
+#define ROBOT_BYPASS_MAX_ATTEMPTS 3u       /* consecutive failed bypasses, then stay */
+#if ROBOT_BYPASS_ENABLE && !ROBOT_ENCODER_FEEDBACK_ENABLE
+#error "Obstacle bypass measures its path with encoders: enable ROBOT_ENCODER_FEEDBACK_ENABLE or set ROBOT_BYPASS_ENABLE 0"
+#endif
+#if ROBOT_BYPASS_ENABLE && (ROBOT_BYPASS_DUTY < ROBOT_MIN_MOVING_DUTY || ROBOT_BYPASS_PIVOT_DUTY < ROBOT_MIN_MOVING_DUTY)
+#error "Bypass duty below ROBOT_MIN_MOVING_DUTY would stall"
+#endif
 
 /* Report section 2: Robo Pico wiring authority (NOT Maker Pi Pico bench wiring).
  * GP28 battery-sense link MUST be disconnected before connecting barcode IR.

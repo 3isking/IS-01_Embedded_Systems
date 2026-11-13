@@ -8,7 +8,9 @@
 enum { TELEM_SRC_MOTOR = 1, TELEM_SRC_ULTRA, TELEM_SRC_LINE,
        TELEM_SRC_BARCODE, TELEM_SRC_IMU, TELEM_SRC_NAV };
 enum { TELEM_EVT_OBSTACLE = 1, TELEM_EVT_CLEAR, TELEM_EVT_STALL,
-       TELEM_EVT_BARCODE, TELEM_EVT_STATE, TELEM_EVT_HUMP };
+       TELEM_EVT_BARCODE, TELEM_EVT_STATE, TELEM_EVT_HUMP,
+       TELEM_EVT_SIDE,  /* obstacle decision: 0 stay, 1 left, 2 right */
+       TELEM_EVT_WHY }; /* reason: OBS_WHY_xxx in subsystem5/obstacle_decision.h */
 
 IMPORT ER telemetry_init(void);
 IMPORT void telem_log(UB src, UB evt, H value);

@@ -19,7 +19,8 @@ enum {
 };
 enum {
     ROBOT_INITIALISING, ROBOT_DISARMED, ROBOT_FOLLOWING,
-    ROBOT_LINE_WAIT, ROBOT_OBSTACLE_HOLD, ROBOT_FAULT_STOP
+    ROBOT_LINE_WAIT, ROBOT_OBSTACLE_HOLD, ROBOT_FAULT_STOP,
+    ROBOT_BYPASSING /* driving around an obstacle (subsystem2/obstacle_bypass.h) */
 };
 enum { ROBOT_LINE_INIT, ROBOT_LINE_FOUND, ROBOT_LINE_LOST,
        ROBOT_LINE_AMBIGUOUS, ROBOT_LINE_FAULT };
@@ -49,6 +50,17 @@ typedef struct {
     bool measured_valid; /* both encoders initialised, no lost/ambiguous edges */
 } RobotMotor;
 
+/* Last obstacle-scan decision (subsystem 5). Information only: it never
+ * authorizes motion; the car stays in OBSTACLE_HOLD. timestamp 0 = none yet. */
+typedef struct {
+    uint32_t timestamp_ms;
+    uint16_t count;          /* scans since boot */
+    uint8_t side;            /* OBS_SIDE_xxx: 0 none/stay, 1 left, 2 right */
+    uint8_t why;             /* OBS_WHY_xxx (subsystem5/obstacle_decision.h) */
+    uint16_t closest_cm, width_cm, clear_left_cm, clear_right_cm, shift_cm;
+    int8_t closest_deg;      /* servo angle, left negative */
+} RobotObstacle;
+
 typedef struct {
     RobotLine line;
     RobotRange range;
@@ -56,6 +68,7 @@ typedef struct {
     TerrainTelemetry terrain;
     uint32_t motor_gap_max_ms, motor_missed_deadlines;
     uint8_t mode, faults, stop_latched;
+    RobotObstacle obstacle;
 } RobotSnapshot;
 
 typedef struct {

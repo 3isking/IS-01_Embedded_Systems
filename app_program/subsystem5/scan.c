@@ -8,7 +8,7 @@
  *	                         us_task must wait for Buddy 2's "stopped"
  *	                         acknowledgement before scanning (TBD).
  *	  Scanning            -> scan_run()
- *	  PlanningBypass      -> scan_analyse() + scan_choose_side()
+ *	  PlanningBypass      -> scan_analyse() + scan_decide() (obstacle_decision.h)
  *	  Bypassing           -> motion segments to Motor Control (Buddy 2, TBD)
  *	  ReacquiringLine     -> 50 cm odometry + line-found (Buddy 2/3, TBD)
  *	A blocked route or invalid scan returns S5_SIDE_NONE: stay stopped.
@@ -183,14 +183,15 @@ EXPORT ER scan_run(S5_SCAN *s)
 	}
 	sort_points(s);
 
-	/* 3. valid only if at least 2/3 of the points are good (FR12:
-	      invalid sensing must not authorise motion) */
+	/* 3. valid only if at least S5_SCAN_MIN_GOOD_PCT of the points are
+	      good (FR12: invalid sensing must not authorise motion).  BAD
+	      points that remain are treated as obstacle/wall by the analysis. */
 	for (i = 0; i < s->n; i++) {
 		if (s->pt[i].dist_cm != S5_DIST_BAD) {
 			good++;
 		}
 	}
-	s->valid = (good * 3 >= (UW)s->n * 2) ? 1 : 0;
+	s->valid = (good * 100 >= (UW)s->n * S5_SCAN_MIN_GOOD_PCT) ? 1 : 0;
 
 	/* 4. face forward again for ForwardMonitoring */
 	(void)measure_at(0);
@@ -261,15 +262,17 @@ EXPORT ER scan_analyse(S5_SCAN *s)
 	R = grow(s, c, +1, lim);
 	s->left_edge_deg  = s->pt[L].deg;
 	s->right_edge_deg = s->pt[R].deg;
-	/* Width is not measurable unless background is seen beyond BOTH edges.
-	 * Never label a clipped sweep as a complete obstacle width. */
-	if (L == 0 || R == n - 1) {
-		return E_IO;
-	}
+	/* An edge at the sweep end is not a real edge: the object continues
+	 * past it.  ONE such edge: that side is blocked (below) and the width
+	 * is a lower bound.  BOTH: geometry is still filled in (edges at the
+	 * sweep ends) so the decision can make a guarded best guess, but the
+	 * result is E_IO (width unknown). */
+	s->clipped = (UB)((L == 0 ? S5_CLIP_LEFT : 0) | (R == n - 1 ? S5_CLIP_RIGHT : 0));
 
-	/* beam correction: pull each edge in by the beam half-angle */
-	aL = s->pt[L].deg + S5_BEAM_HALF_DEG;
-	aR = s->pt[R].deg - S5_BEAM_HALF_DEG;
+	/* beam correction: pull each REAL edge in by the beam half-angle.
+	   A clipped edge stays at the sweep end (never pulled inwards). */
+	aL = s->pt[L].deg + ((s->clipped & S5_CLIP_LEFT)  ? 0 : S5_BEAM_HALF_DEG);
+	aR = s->pt[R].deg - ((s->clipped & S5_CLIP_RIGHT) ? 0 : S5_BEAM_HALF_DEG);
 	if (aL > aR) {
 		aL = aR = s->closest_deg;	/* narrower than the beam */
 	}
@@ -284,10 +287,13 @@ EXPORT ER scan_analyse(S5_SCAN *s)
 	s->width_cm    = (UH)(s->obj_right_x - s->obj_left_x);
 
 	/* side walls: nearest return beside the object, up to CORRIDOR past
-	   it.  Default = how far the scan can see sideways at that depth. */
+	   it.  No return on a side = open (clamped to S5_DIST_MAX_CM below).
+	   Space past the sweep edge is not proven empty here: the bypass only
+	   drives into it with the forward ultrasonic active, which stops it on
+	   anything there.  A BAD reading still counts as a wall. */
 	ymax = s->closest_cm + S5_SCAN_CORRIDOR_CM;
-	wl = s->closest_cm * s5_sin1000(S5_SERVO_DEG_MIN) / s5_cos1000(S5_SERVO_DEG_MIN);
-	wr = s->closest_cm * s5_sin1000(S5_SERVO_DEG_MAX) / s5_cos1000(S5_SERVO_DEG_MAX);
+	wl = -2 * S5_DIST_MAX_CM;
+	wr =  2 * S5_DIST_MAX_CM;
 	for (i = 0; i < n; i++) {
 		if (i >= L && i <= R) {
 			continue;			/* the obstacle itself */
@@ -324,29 +330,53 @@ EXPORT ER scan_analyse(S5_SCAN *s)
 	if (R == n - 1) {
 		s->clear_right_cm = 0;
 	}
-	return E_OK;
+	return (L == 0 && R == n - 1) ? E_IO : E_OK;
 }
 
+LOCAL ObstacleInput decision_input(const S5_SCAN *s, ER analyse_er)
+{
+	ObstacleInput in = {0};
+
+	in.scan = (s == NULL || !s->valid)	? OBS_SCAN_INVALID :
+		  (analyse_er == E_OK)		? OBS_SCAN_OK :
+		  (analyse_er == E_NOEXS)	? OBS_SCAN_NO_OBJECT :
+		  (analyse_er == E_IO)		? OBS_SCAN_CLIPPED :
+						  OBS_SCAN_INVALID;
+	if (s != NULL) {
+		in.obj_left_x     = s->obj_left_x;
+		in.obj_right_x    = s->obj_right_x;
+		in.clear_left_cm  = s->clear_left_cm;
+		in.clear_right_cm = s->clear_right_cm;
+		if (s->n > 0) {			/* readings at the sweep ends */
+			in.end_left_cm  = s->pt[0].dist_cm;
+			in.end_right_cm = s->pt[s->n - 1].dist_cm;
+		}
+	}
+	in.car_width_cm = S5_CAR_WIDTH_CM;
+	in.clearance_cm = S5_BYPASS_CLEAR_CM;		/* FR9 */
+	return in;
+}
+
+/* FR9 decision only: which side, and why.  Never commands motion. */
+EXPORT UB scan_decide(S5_SCAN *s, ER analyse_er)
+{
+	ObstacleInput		in = decision_input(s, analyse_er);
+	ObstacleDecision	d = obstacle_decide(&in);
+
+	if (s != NULL) {
+		s->side     = d.side;
+		s->why      = d.why;
+		s->shift_cm = d.shift_cm;
+	}
+	return d.side;
+}
+
+/* Side for a scan that scan_analyse() already accepted (kept for tests) */
 EXPORT UB scan_choose_side(const S5_SCAN *s)
 {
-	UH	need = S5_CAR_WIDTH_CM + 2 * S5_BYPASS_CLEAR_CM;	/* FR9 */
-	BOOL	l, r;
+	ObstacleInput in = decision_input(s, E_OK);
 
-	if (s == NULL || !s->valid) {
-		return S5_SIDE_NONE;		/* invalid scan: stay stopped */
-	}
-	l = s->clear_left_cm  >= need;
-	r = s->clear_right_cm >= need;
-	if (l && r) {
-		return (s->clear_left_cm > s->clear_right_cm) ? S5_SIDE_LEFT : S5_SIDE_RIGHT;
-	}
-	if (l) {
-		return S5_SIDE_LEFT;
-	}
-	if (r) {
-		return S5_SIDE_RIGHT;
-	}
-	return S5_SIDE_NONE;			/* blocked route: stay stopped */
+	return obstacle_decide(&in).side;
 }
 
 EXPORT void scan_print(const S5_SCAN *s)
@@ -354,6 +384,9 @@ EXPORT void scan_print(const S5_SCAN *s)
 	UW i;
 	static const char *side_str[] = { "NONE (stay stopped)", "LEFT", "RIGHT" };
 
+	tm_printf((UB*)"scan: decision %s (%s), shift %d cm\n",
+		  side_str[(s->side <= 2) ? s->side : 0], obstacle_why_str(s->why),
+		  s->shift_cm);
 	tm_printf((UB*)"scan: %d points in %d ms, %s\n", s->n, s->duration_ms,
 		  s->valid ? "valid" : "INVALID");
 	for (i = 0; i < s->n; i++) {

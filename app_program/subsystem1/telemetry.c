@@ -329,7 +329,8 @@ static int prepare_status_json(char *buf, int max)
 }
 
 LOCAL const char *const src_name[] = {"?", "motor", "ultra", "line", "barcode", "imu", "nav"};
-LOCAL const char *const evt_name[] = {"?", "obstacle", "clear", "stall", "barcode", "state", "hump"};
+LOCAL const char *const evt_name[] = {"?", "obstacle", "clear", "stall", "barcode", "state", "hump",
+                                          "side", "why"};
 #define NAME(table, i) (((UINT)(i) < sizeof(table) / sizeof((table)[0])) ? (table)[(i)] : "?")
 
 static int prepare_event_json(char *buf, int max)

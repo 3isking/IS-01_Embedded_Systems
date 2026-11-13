@@ -53,8 +53,8 @@
 /* =====================================================================
  *  3. OBSTACLE DECISION
  * ===================================================================== */
-#define S5_STOP_CM		20	/* filtered reading <=20 cm -> BLOCKED; verify braking distance */
-#define S5_CLEAR_CM		25	/* resume only above 25 cm: retain 5 cm hysteresis */
+#define S5_STOP_CM		25	/* filtered reading <=25 cm -> BLOCKED + scan; verify braking distance */
+#define S5_CLEAR_CM		30	/* resume only above 30 cm: retain 5 cm hysteresis */
 #define S5_CLEAR_COUNT		3	/* ... this many pings in a row -> CLEAR */
 #define S5_FAULT_MS		300	/* no valid reading this long -> FAULT */
 #define S5_MEDIAN_LEN		3	/* median of last N readings (1 = off) */
@@ -105,7 +105,12 @@
 					   results mid-way in FR8 +5/-2       */
 #define S5_SCAN_STEP_DEG	10	/* coarse step                         */
 #define S5_SCAN_FINE_DEG	3	/* fine step at the edges              */
-#define S5_SCAN_PINGS		1	/* faster scan: one ping per angle, no median rejection */
+#define S5_SCAN_PINGS		2	/* 2 pings per angle: a point is BAD only if both
+					   fail, so far fewer scans come out invalid */
+#define S5_SCAN_MIN_GOOD_PCT	50	/* scan valid with >= 50% good points (was 2/3) */
+#define S5_SCAN_POINTS_LOG	1	/* 1-2 serial lines of raw scan points per scan */
+#define S5_SCAN_RESCAN_MS	1500u	/* still BLOCKED this long after a NONE: rescan */
+#define S5_SCAN_RESCAN_MAX	3	/* rescans per blocked episode */
 #define S5_SCAN_OBJ_MAX_CM	60	/* nothing nearer in the path = no obstacle */
 #define S5_SCAN_DEPTH_CM	15	/* returns within closest + this = same object */
 #define S5_SCAN_CORRIDOR_CM	40	/* look this far past it for side walls */

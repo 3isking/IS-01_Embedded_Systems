@@ -4,6 +4,7 @@
 #include "../subsystem5/s5_config.h"
 #include "../subsystem2/encoder_decode.h"
 #include "../subsystem2/drv_encoder.h"
+#include "../subsystem2/obstacle_bypass.h"
 #if TK_SUPPORT_SMP
 #include <tk/smp.h>
 #endif
@@ -66,6 +67,19 @@ static void print_record(const RobotDiagnostic *r)
             (UW)v[4], (UW)v[5], v[6], v[7]);
         break;
     }
+    case DIAG_OBSTACLE_BYPASS:
+        tm_printf((UB*)"BYPASS: %s side=%s%s%s out=%d mm pass=%d mm attempt=%u\n",
+            bypass_phase_str((uint8_t)v[0]),
+            v[2] == BP_SIDE_LEFT ? "LEFT" : v[2] == BP_SIDE_RIGHT ? "RIGHT" : "-",
+            v[1] ? " reason=" : "", v[1] ? bypass_why_str((uint8_t)v[1]) : "",
+            v[3], v[4], (UW)v[5]);
+        break;
+    case DIAG_BYPASS_SKIP:
+        tm_printf((UB*)"BYPASS: not started -- %s%s (decision #%u side=%s age=%u ms mode=%u failures=%u)\n",
+            bypass_skip_str((uint8_t)v[0]), v[1] ? ", decision went stale" : "",
+            (UW)v[2], v[3] == BP_SIDE_LEFT ? "LEFT" : v[3] == BP_SIDE_RIGHT ? "RIGHT" : "-",
+            (UW)v[4], (UW)v[5], (UW)v[6]);
+        break;
     case DIAG_ENCODER_BYPASS:
         tm_printf((UB*)"WARNING: ENCODER FEEDBACK DISABLED -- open-loop mode; no encoder invalid/stall/wrong-direction stops or sync trim. Bad odometry remains invalid.\n");
         break;

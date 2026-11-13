@@ -31,7 +31,7 @@ servo supply/common ground. Do not reconnect until the cause is isolated.
   A malformed pulse faults immediately; ordinary missing echoes hold the last
   state until the timeout. Neither is ever treated as clear.
 - Beep disabled (`S5_BEEP 0` in `s5_config.h`): the report baseline has no buzzer.
-- Servo scan and width/clearance estimate (FR8) are implemented (`scan.c`, IF-S5-03). Startup scanning is currently disabled for drive testing, and automatic scanning on BLOCKED is disabled (`S5_SCAN_ON_BLOCK = 0`): the robot still needs a stopped acknowledgement before obstacle scanning. Bypass motion and line reacquisition (FR9-FR10) are **not implemented** (they need Motor Control's motion interface).
+- Servo scan, width/clearance estimate (FR8), side decision (`obstacle_decision.h`) and the bypass manoeuvre with line reacquisition (FR9-FR10, `../subsystem2/obstacle_bypass.h`, `ROBOT_BYPASS_ENABLE` in `../robot_config.h`) are implemented. Scans run on BLOCKED after Motor Control's zero-duty acknowledgement (`S5_SCAN_ON_BLOCK = 1`); startup scanning is off.
 
 ## What subsystem 5 provides
 
@@ -74,14 +74,62 @@ Defined in `scan.h`. Copies the last completed servo scan. Returns `E_OBJ` until
 | `width_cm` | beam-corrected width plus margin (errs wider) |
 | `clear_left_cm`, `clear_right_cm` | free sideways space beside the obstacle |
 | `side` | `S5_SIDE_LEFT` 1, `S5_SIDE_RIGHT` 2, `S5_SIDE_NONE` 0 = blocked, stay stopped |
+| `why` | reason for `side`, `OBS_WHY_xxx` in `obstacle_decision.h` (see below) |
+| `shift_cm` | sideways move the car centre needs to pass with FR9 clearance (0 if NONE) |
 | `t_ms`, `duration_ms` | when it finished, how long it took (~3–4 s) |
+
+### Side decision (FR9, decision only, `obstacle_decision.h`)
+
+After every scan, `us_task` decides which way around the obstacle to go. The motor task acts on
+a fresh LEFT/RIGHT decision (see "Bypass" below); NONE keeps the car in `OBSTACLE_HOLD`.
+A side with no return inside the corridor counts as **open**: space past the ±40° sweep is not
+proven empty, but the bypass only drives into it with the forward ultrasonic active.
+Rules, in order. Staying put is a last resort; every forward bypass leg is guarded by the forward ultrasonic:
+
+| # | Condition | `side` | `why` |
+|---|---|---|---|
+| 1 | scan invalid (< `S5_SCAN_MIN_GOOD_PCT` = 50% good points; 2 pings per angle) | NONE, rescan | 4 invalid scan |
+| 1 | nothing within `S5_SCAN_OBJ_MAX_CM` in the path | NONE, rescan | 5 no object in path |
+| 1 | object runs past **both** sweep edges (one edge = that side blocked, width is a lower bound) | sweep end reading farther (tie: default) | 10 wide object, best guess |
+| 2 | neither gap ≥ car + 2 × `S5_BYPASS_CLEAR_CM`, but one ≥ car + 2 × 1 cm | wider such gap, car centred in it | 9 tight gap, last resort |
+| 2 | neither gap ≥ car + 2 cm (a wall actually seen) | NONE, rescan | 7 no gap fits the car |
+| 3 | exactly one gap fits | that side | 0 only side with room |
+| 4 | both fit: smaller sideways shift (shorter detour, FR10) | LEFT/RIGHT | 1 shorter detour |
+| 4 | both fit, shifts within `OBS_TIE_CM` (3 cm): wider gap | LEFT/RIGHT | 2 more room |
+| 4 | full tie | `OBS_DEFAULT_SIDE` (RIGHT) | 3 tie, default side |
+
+Published to: serial (`DECISION: obstacle #n -> LEFT (shorter detour) ...`), RobotState
+(`RobotSnapshot.obstacle`, `robot_publish_obstacle`, with no stop or fault effect) and telemetry events
+`{"src":"ultra","evt":"side","v":side}` / `{"evt":"why","v":why}`. The status JSON has no room left
+(507/512 bytes worst case). Host tests: `testing/subsystem5/test_obstacle_decision.c` (S5-D01..D12).
+
+### Bypass (motor task, `subsystem2/obstacle_bypass.h`)
+
+Pivot 45° toward the side, drive out `shift_cm / sin 45°`, pivot back parallel, drive past
+(obstacle distance + width + ultrasonic-to-axle + 30 mm: the axle, not the rear, must clear it), pivot 45° back toward the line, drive until a
+steering sensor sees black (max planned return + 200 mm), drive on by the sensor-to-axle distance
+(`ROBOT_BYPASS_SENSOR_TO_AXLE_MM`) so the wheels are over the line, then pivot back watching the IR
+sensors and hand over to line following the moment a sensor reaches the tape; the follower steers
+at once (no straight junction-observe pause). Pivot limit 45° + 30°, then hand over anyway.
+Distances come from encoder counts (needs `ROBOT_ENCODER_FEEDBACK_ENABLE 1`).
+
+- Forward legs need fresh CLEAR range. BLOCKED pauses (progress kept); 2 s blocked aborts.
+- Pivots turn in place and ignore BLOCKED (the obstacle is beside the car).
+- Range fault/stale, any latched stop, invalid encoder, wrong-direction wheel, 6 s phase timeout
+  or no line found: abort to zero duty, normal control takes over.
+- While a bypass runs, `us_task` does not scan; if BLOCKED when it ends, it rescans once.
+  Three consecutive failed bypasses: stay stopped.
+- Serial: `BYPASS: <phase> side=LEFT out=.. mm pass=.. mm attempt=n` per phase, `reason=` on abort.
+  Robot mode `BYPASSING` (6). Tests: `testing/subsystem2/test_obstacle_bypass.c`, `BYPASS_LEFT` in
+  `test_motor_encoder_bypass.c`.
 
 During a scan `flg_obstacle` stays BLOCKED and the range data is not refreshed (its age grows), so a reader that checks the age treats it as stale.
 
 ### Decision rules
 
-- Filtered (median of 3) distance ≤ 30 cm → BLOCKED. Worst case object-to-stop-command ≈ 2 × 70 ms + measurement + Motor Control's 10 ms ≈ 155 ms, inside the Tribunal 1 limit of 200 ms (checked by test S5-U12 and printed every 5 s).
-- CLEAR needs 3 readings in a row > 35 cm (or nothing in range).
+- Filtered (median of 3) distance ≤ `S5_STOP_CM` (25 cm) → BLOCKED, then scan. Worst case object-to-stop-command ≈ 2 × 70 ms + measurement + Motor Control's 10 ms ≈ 155 ms, inside the Tribunal 1 limit of 200 ms (checked by test S5-U12 and printed every 5 s).
+- CLEAR needs 3 readings in a row > `S5_CLEAR_CM` (30 cm) (or nothing in range).
+- Still BLOCKED `S5_SCAN_RESCAN_MS` (1.5 s) after a NONE decision: rescan, up to `S5_SCAN_RESCAN_MAX` (3) times per blocked episode.
 - Bad readings never create CLEAR; ordinary missing echoes for 300 ms → FAULT.
 - Coalesced, repeated or out-of-order Echo edges and pulses below the sensor's 2 cm minimum are bad captures (`US_ERR_GLITCH`), not distances. They cause immediate FAULT so a genuinely too-close target cannot be hidden by the previous CLEAR sample. They never authorize motion; valid 2–30 cm echoes still block normally.
 - After FAULT, both median count and write index reset so recovery cannot reuse old close readings.
@@ -93,7 +141,7 @@ During a scan `flg_obstacle` stays BLOCKED and the range data is not refreshed (
 |---|---|---|
 | Motor Control (Buddy 2) | Read `flg_obstacle` in the 10 ms loop and brake on `S5_FLG_STOP`, **or** give S5 a STOP request object/bit to set | Obstacle stop has top priority (Tribunal 1, 23:08) |
 | Motor Control (Buddy 2) | Stopped acknowledgement | Scan only after the car has stopped (Section 6.3) |
-| Motor Control (Buddy 2) | Bypass motion request format (command code + source ID) | Bypass manoeuvre (FR9) — later |
+| Motor Control (Buddy 2) | Measured ultrasonic-to-axle / IR-to-axle distances for `ROBOT_BYPASS_US_TO_AXLE_MM`, `ROBOT_BYPASS_SENSOR_TO_AXLE_MM`, `S5_CAR_WIDTH_CM` | Bypass leg lengths (FR9) |
 | Line Following (Buddy 3) | Line-found event | Reacquire line within 50 cm (FR10) — later |
 | Telemetry (Buddy 1) | Which S5 fields go into RobotState (proposal: `dist_cm`, `state`) | FR11 telemetry |
 | Team | Fault-byte bit number for S5 (proposal: FAULT state sets it) | Shared fault byte (Tribunal 1, 20:29) |

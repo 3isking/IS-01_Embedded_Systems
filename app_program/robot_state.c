@@ -9,6 +9,7 @@ static volatile ID motor_task_id;
 static volatile BOOL armed; /* sensor-triggered latches apply only once running */
 static volatile BOOL range_blocked;
 static volatile BOOL scan_active;
+static volatile BOOL bypass_active;
 static RobotSnapshot state;
 /* Healthy samples normally have nothing to withdraw. Avoid a kernel event-
  * flag clear on every 2 ms acquisition; track requests only on rare faults.
@@ -74,6 +75,7 @@ ER robot_state_init(void)
         .faults = ROBOT_FAULT_NETWORK | ROBOT_FAULT_TERRAIN};
     range_blocked = FALSE;
     scan_active = FALSE;
+    bypass_active = FALSE;
     sensor_requests = 0;
     f.flgatr = TA_TFIFO | TA_WMUL;
     stop_flag = tk_cre_flg(&f);
@@ -92,6 +94,8 @@ void robot_scan_begin(void)
     if (tid > 0 && tid != tk_get_tid()) tk_wup_tsk(tid);
 }
 void robot_scan_end(void) { scan_active = FALSE; }
+BOOL robot_bypass_active(void) { return bypass_active; }
+void robot_bypass_set(BOOL active) { bypass_active = active; }
 
 void robot_request_stop(UB cause)
 {
@@ -188,6 +192,15 @@ ER robot_publish_terrain(const TerrainTelemetry *terrain)
     if (er < E_OK) return er;
     state.terrain = *terrain;
     fault(ROBOT_FAULT_TERRAIN, !(terrain->flags & TERRAIN_VALID));
+    tk_unl_mtx(state_mutex);
+    return E_OK;
+}
+ER robot_publish_obstacle(const RobotObstacle *obstacle)
+{
+    if (!obstacle) return E_PAR;
+    ER er = lock_state();
+    if (er < E_OK) return er;
+    state.obstacle = *obstacle; /* decision record only: never clears a hold */
     tk_unl_mtx(state_mutex);
     return E_OK;
 }

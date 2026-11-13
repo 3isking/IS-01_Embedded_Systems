@@ -10,9 +10,52 @@
 #include "encoder_motor_control.h"
 #include "encoder_snapshot_retry.h"
 #include "fault_restart.h"
+#include "obstacle_bypass.h"
 
 #if ROBOT_MOTION_TEST && !ROBOT_ULTRASONIC_STOP_ENABLE
 #error "Powered motion test requires ultrasonic protection"
+#endif
+
+#if ROBOT_BYPASS_ENABLE && !ROBOT_MOTION_TEST
+static void bypass_report(const ObstacleBypass *b, unsigned attempt)
+{
+    diagnostic_send(&(RobotDiagnostic){.kind = DIAG_OBSTACLE_BYPASS,
+        .data.value = {b->phase, b->why, b->side, b->out_mm, b->pass_mm, (W)attempt}});
+}
+
+static BypassInput bypass_input(const RobotSnapshot *s, const EncoderReading *enc, UW now)
+{
+    bool range_fresh = now - s->range.timestamp_ms <= ROBOT_RANGE_MAX_AGE_MS;
+    bool range_fault = s->range.error || !s->range.distance_cm ||
+                       s->range.distance_cm > 511 ||
+                       s->range.state == ROBOT_RANGE_INIT || s->range.state == ROBOT_RANGE_FAULT;
+    bool line_fresh = now - s->line.timestamp_ms <= ROBOT_LINE_MAX_AGE_MS;
+    /* Both sensors white reads as FOUND/error 0: that is "not on the line
+     * yet". Black on either steering sensor, or both, means line reached. */
+    bool line_seen = line_fresh && (s->line.state == ROBOT_LINE_AMBIGUOUS ||
+        (s->line.state == ROBOT_LINE_FOUND &&
+         (s->line.error >= ROBOT_BYPASS_LINE_ERROR || s->line.error <= -ROBOT_BYPASS_LINE_ERROR)));
+    /* A dead line task is a fault even though the bypass ignores the line. */
+    bool line_fault = !line_fresh || s->line.state == ROBOT_LINE_FAULT;
+    if (ROBOT_STRAIGHT_TEST) { line_seen = false; line_fault = false; }
+    return (BypassInput){.left = enc->left_count, .right = enc->right_count,
+        .encoder_valid = enc->valid,
+        .range_clear = !range_fault && range_fresh && s->range.state == ROBOT_RANGE_CLEAR,
+        .range_fault = range_fault, .range_stale = !range_fresh, .line_seen = line_seen,
+        .stop_requested = s->stop_latched != 0 || line_fault ||
+                          (s->faults & (ROBOT_FAULT_MOTOR | ROBOT_FAULT_SYSTEM))};
+}
+
+/* Hand control back to line following with no stale steering/timer state. */
+static void bypass_handover(RobotControl *c)
+{
+    c->obstacle = false;
+    c->lost_pending = false;
+    c->edge_pending = false;
+    c->crossing_pending = false;
+    c->last_error = 0;
+    c->turn_ticks = 0;
+}
 #endif
 
 void motor_task(INT stacd, void *exinf)
@@ -35,6 +78,13 @@ void motor_task(INT stacd, void *exinf)
     W previous_left = 0, previous_right = 0;
     UW previous_encoder_ms = last, last_encoder_log = last;
     BOOL encoder_previous_valid = FALSE;
+#if ROBOT_BYPASS_ENABLE && !ROBOT_MOTION_TEST
+    ObstacleBypass bypass = {0};
+    uint16_t bypass_seen_count = 0;   /* last scan decision acted on */
+    unsigned bypass_failures = 0, bypass_attempt = 0;
+    uint8_t bypass_last_phase = BP_IDLE;
+    bool bypass_off_line = false;     /* aborted beside the line: no blind following */
+#endif
     if (!motor_claim_owner()) {
         robot_request_stop(ROBOT_FAULT_MOTOR);
         tk_ext_tsk();
@@ -105,9 +155,93 @@ void motor_task(INT stacd, void *exinf)
             /* Pausing policy avoids treating the deliberately old forward
              * range as a sensor failure during the multi-second servo sweep. */
             decision = (RobotDecision){0, 0, ROBOT_OBSTACLE_HOLD, 0};
+#if ROBOT_BYPASS_ENABLE && !ROBOT_MOTION_TEST
+            if (bypass_active(&bypass)) (void)bypass_abort(&bypass, BP_WHY_STOP);
+#endif
         } else if (robot_snapshot(&snapshot) == E_OK) {
+#if ROBOT_BYPASS_ENABLE && !ROBOT_MOTION_TEST
+            bool drive = ROBOT_DRIVE_ENABLE && !APP_TEST;
+            if (bypass_active(&bypass)) {
+                BypassInput in = bypass_input(&snapshot, &enc, now);
+                decision = drive ? bypass_step(&bypass, &in, now)
+                                 : bypass_abort(&bypass, BP_WHY_STOP);
+            } else {
+                decision = robot_control_step(&control, &snapshot, now, drive);
+                /* A fresh LEFT/RIGHT scan decision while held at an obstacle
+                 * starts the manoeuvre. Each decision is used at most once;
+                 * a decision that cannot be used is logged with the reason. */
+                const RobotObstacle *ob = &snapshot.obstacle;
+                if (ob->timestamp_ms && ob->count != bypass_seen_count) {
+                    UW age = now - ob->timestamp_ms;
+                    BypassGate g = bypass_gate(ob->side, drive, control.started,
+                        bypass_failures, age, decision.mode == ROBOT_OBSTACLE_HOLD,
+                        enc.valid, snapshot.stop_latched != 0);
+                    if (g.action != BP_GATE_WAIT) bypass_seen_count = ob->count;
+                    if (g.action == BP_GATE_GO) {
+                        ++bypass_attempt;
+                        if (bypass_start(&bypass, ob->side, ob->shift_cm, ob->closest_cm,
+                                         ob->width_cm, now, enc.left_count, enc.right_count))
+                            robot_bypass_set(TRUE);
+                        else ++bypass_failures;
+                        bypass_report(&bypass, bypass_attempt);
+                        bypass_last_phase = bypass.phase;
+                    } else if (g.action == BP_GATE_SKIP && g.reason != BP_SKIP_NO_SIDE) {
+                        diagnostic_send(&(RobotDiagnostic){.kind = DIAG_BYPASS_SKIP,
+                            .data.value = {g.reason, g.stale, ob->count, ob->side,
+                                           (W)age, decision.mode, (W)bypass_failures}});
+                    }
+                }
+            }
+            if (bypass.phase != bypass_last_phase) {
+                bypass_last_phase = bypass.phase;
+                bypass_report(&bypass, bypass_attempt);
+                if (bypass.phase == BP_DONE || bypass.phase == BP_ABORT) {
+                    bypass_handover(&control);
+                    if (bypass.phase == BP_DONE) {
+                        bypass_failures = 0;
+                        bypass_off_line = false; /* ALIGN brought a sensor onto the tape */
+                        /* Steer onto the line at once: skip the follower's
+                         * straight "junction observe" pause, which would
+                         * carry the robot off the tape at an angle. */
+                        control.edge_pending = true;
+                        control.edge_since = now - ROBOT_JUNCTION_OBSERVE_MS;
+                    } else {
+                        ++bypass_failures;
+                        /* Aborted beside the line: both sensors white reads as
+                         * "centred", so the follower would drive off straight.
+                         * Hold until a sensor actually sees the tape. */
+                        if (!ROBOT_STRAIGHT_TEST) {
+                            bypass_off_line = true;
+                            bypass_report(&(ObstacleBypass){.phase = BP_REPORT_OFF_LINE,
+                                .side = bypass.side}, bypass_attempt);
+                        }
+                    }
+                    bypass = (ObstacleBypass){0};
+                    bypass_last_phase = BP_IDLE;
+                    robot_bypass_set(FALSE);
+                }
+            }
+            if (bypass_off_line && !bypass_active(&bypass)) {
+                BypassInput li = bypass_input(&snapshot, &enc, now);
+                if (li.line_seen) {
+                    bypass_off_line = false;
+                    bypass_handover(&control);
+                    bypass_report(&(ObstacleBypass){.phase = BP_REPORT_LINE_BACK},
+                                  bypass_attempt);
+                } else if (decision.left_duty || decision.right_duty) {
+                    /* Obstacle holds, faults and new scans still apply;
+                     * only "follow" motion is withheld while off the line. */
+                    decision = (RobotDecision){0, 0, ROBOT_LINE_WAIT, 0};
+                }
+            }
+            /* Back on the line with a clear path: earlier failures were a
+             * different obstacle. Never stay disabled for the whole run. */
+            if (decision.mode == ROBOT_FOLLOWING && !bypass_active(&bypass))
+                bypass_failures = 0;
+#else
             decision = robot_control_step(&control, &snapshot, now,
                                            ROBOT_DRIVE_ENABLE && !APP_TEST);
+#endif
         }
         if (!snapshot_busy && !ROBOT_MOTION_TEST && ROBOT_ENCODER_FEEDBACK_ENABLE) {
             decision = encoder_motor_apply(&encoder_control, decision, now,
@@ -144,7 +278,12 @@ void motor_task(INT stacd, void *exinf)
             if (stop) {
                 motor_stop();
                 decision = (RobotDecision){0, 0, ROBOT_FAULT_STOP, stop};
-            } else if (robot_scan_active() || robot_range_blocked()) {
+            } else if (robot_scan_active() || (robot_range_blocked()
+#if ROBOT_BYPASS_ENABLE && !ROBOT_MOTION_TEST
+                       /* in-place pivots may see the obstacle beside the car */
+                       && !bypass_pivoting(&bypass)
+#endif
+                       )) {
                 motor_stop();
                 decision = (RobotDecision){0, 0, ROBOT_OBSTACLE_HOLD, 0};
             } else if (!motor_run_for(decision.left_duty, decision.right_duty,

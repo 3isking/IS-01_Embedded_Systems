@@ -198,9 +198,10 @@ EXPORT void subsystem5_test(void)
 
 		fake_scan(&sc, blk_deg, blk_cm, sizeof blk_deg);
 		er = scan_analyse(&sc);
-		sc.side = scan_choose_side(&sc);
-		TEST_CHECK("S5-U18", sc.side == S5_SIDE_NONE,
-			   "wall straight across: no side fits -> stay stopped");
+		(void)scan_decide(&sc, er);
+		TEST_CHECK("S5-U18", er == E_IO && sc.why == OBS_WHY_GUESS &&
+			   sc.side == OBS_DEFAULT_SIDE,
+			   "wall wider than sweep: guarded best guess (equal ends -> default side)");
 
 		/* S5-U20: Bryan's real scan of a 9 cm box at 30 cm (A14 evidence) */
 		fake_scan(&sc, real_deg, real_cm, sizeof real_deg);

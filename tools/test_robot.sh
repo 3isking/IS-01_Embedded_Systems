@@ -37,6 +37,13 @@ done
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror \
     "$root/testing/subsystem5/test_echo_capture.c" -o "$work/test_echo"
 "$work/test_echo"
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror \
+    "$root/testing/subsystem5/test_obstacle_decision.c" -o "$work/test_obstacle_decision"
+"$work/test_obstacle_decision"
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
+    -DROBOT_STRAIGHT_TEST=0 \
+    "$root/testing/subsystem2/test_obstacle_bypass.c" -o "$work/test_obstacle_bypass"
+"$work/test_obstacle_bypass"
 
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
     -DROBOT_STRAIGHT_TEST=1 \
