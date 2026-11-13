@@ -369,6 +369,15 @@ int main(void)
         assert(outer >= ROBOT_BASE_DUTY + ROBOT_STEER_MIN_DUTY);
         assert(inner <= ROBOT_BASE_DUTY - ROBOT_STEER_MIN_DUTY);
     }
+    /* Stall regression: no steering error may command a wheel into its dead
+     * band (nonzero but below ROBOT_MIN_MOVING_DUTY). A 4% inner wheel did
+     * not turn and tripped the encoder stall fault on long gentle curves. */
+    for (int e = -1000; e <= 1000; ++e) {
+        s.line.error = (int16_t)e;
+        d = step(&c, &s, 3010);
+        assert(d.left_duty == 0 || d.left_duty >= ROBOT_MIN_MOVING_DUTY);
+        assert(d.right_duty == 0 || d.right_duty >= ROBOT_MIN_MOVING_DUTY);
+    }
     s.line.error = 0;
     d = step(&c, &s, 3020);
     assert(d.left_duty == ROBOT_BASE_DUTY && d.right_duty == ROBOT_BASE_DUTY);

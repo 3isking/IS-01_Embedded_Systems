@@ -45,9 +45,13 @@
 #define MOTOR_ENCODER_SYNC_MAX_TRIM 4 /* extra duty on the slower wheel */
 #define MOTOR_ENCODER_SYNC_GAIN_NUM 1 /* PWM points per mm of window error */
 #define MOTOR_ENCODER_SYNC_GAIN_DEN 2
-#define MOTOR_ENCODER_STALL_MS 1000u
+/* Fault-stop sensitivity. Loosened from 1000 ms / 8 counts, which faulted
+ * too often in normal driving. A genuinely jammed wheel is now powered for
+ * up to STALL_MS before the stop; keep duties modest. 58 counts = 2% of a
+ * wheel revolution (~4 mm of backward travel), was 8 (~0.5 mm). */
+#define MOTOR_ENCODER_STALL_MS 2500u
 #define MOTOR_ENCODER_PROGRESS_COUNTS 2
-#define MOTOR_ENCODER_WRONG_DIRECTION_COUNTS 8
+#define MOTOR_ENCODER_WRONG_DIRECTION_COUNTS 58
 
 /* Powered validation / future distance-and-angle manoeuvre tuning.
  * 1000 = nominal geometry. Adjust distance or turn scale independently after

@@ -86,6 +86,12 @@
 #define ROBOT_CROSSING_EXIT_MS 40u /* ignore brief side-branch edge after both-black */
 #define ROBOT_SHARP_INNER_DUTY 0 /* inner wheel 0% on steep bend for tight pivot */
 #define ROBOT_STEER_DIRECTION (-1) /* -1 reverses turn side to match M1/M2 & IR wiring */
+/* Lowest PWM percent that reliably turns a wheel on the floor. Steering duty
+ * below this is commanded as 0 instead: a wheel "driven" at e.g. 4% does not
+ * turn, so the encoder stall check (MOTOR_ENCODER_STALL_MS) latched a motor
+ * fault on sustained gentle corrections. Physical motion is unchanged; only
+ * the false stall is removed. Re-measure on hardware and adjust if needed. */
+#define ROBOT_MIN_MOVING_DUTY 10
 /* TEMPORARY bench override: accept any nonzero calibration contrast.
  * Noisy/weak sensors can steer incorrectly. Restore 200 after debugging.
  * Keep at least 1 to prevent division by zero in robot_line_classify(). */
@@ -115,6 +121,21 @@
  * Not a run/stop switch, and not used by standalone encoder/motion tests. */
 #define ROBOT_ACK_BUTTON_PIN 21
 #define ROBOT_BUTTON_DEBOUNCE_MS 50u
+
+/* Automatic fault recovery: after a permanent (motor/system) fault stop has
+ * held, with motors off, for DELAY_MS, perform the same full watchdog reboot
+ * as GP21. Startup checks/dwell then re-arm drive automatically, so the robot
+ * WILL move again without anyone touching it. Sensor stops (line/range) are
+ * excluded; they already recover on their own. At most MAX consecutive
+ * automatic reboots; the count clears after CLEAR_MS of fault-free driving or
+ * a power cycle. When exhausted, the robot stays stopped and GP21 still works.
+ * Set ENABLE 0 to restore manual GP21-only acknowledgement. */
+#ifndef ROBOT_AUTO_RECOVERY_ENABLE
+#define ROBOT_AUTO_RECOVERY_ENABLE 1
+#endif
+#define ROBOT_AUTO_RECOVERY_DELAY_MS 2000u
+#define ROBOT_AUTO_RECOVERY_MAX 3u
+#define ROBOT_AUTO_RECOVERY_CLEAR_MS 10000u
 
 /* Set 1 to use log-derived WHITE/BLACK ADC counts immediately on boot;
  * set 0 to require interactive GP20 WHITE/BLACK button calibration. */

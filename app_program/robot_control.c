@@ -12,6 +12,15 @@ _Static_assert(ROBOT_STEER_MIN_DUTY > 0 &&
                "Invalid edge correction duty bounds");
 _Static_assert(ROBOT_STEER_DIRECTION == 1 || ROBOT_STEER_DIRECTION == -1,
                "ROBOT_STEER_DIRECTION must be +1 or -1");
+_Static_assert(ROBOT_MIN_MOVING_DUTY > 0 && ROBOT_MIN_MOVING_DUTY <= ROBOT_BASE_DUTY,
+               "Base duty must be able to move a wheel");
+
+/* Never command a wheel into its dead band: it would not turn, and the
+ * encoder stall check would treat that as a motor fault. */
+static int moving_duty(int duty)
+{
+    return duty < ROBOT_MIN_MOVING_DUTY ? 0 : duty;
+}
 
 static RobotDecision stopped(uint8_t mode, uint8_t causes)
 {
@@ -211,6 +220,7 @@ RobotDecision robot_control_step(RobotControl *c, const RobotSnapshot *s,
         inner = ROBOT_BASE_DUTY - correction;
         if (inner < 0) inner = 0;
     }
+    inner = moving_duty(inner);
     return (RobotDecision){signed_steer > 0 ? outer : inner,
                            signed_steer > 0 ? inner : outer, ROBOT_FOLLOWING, 0};
 }

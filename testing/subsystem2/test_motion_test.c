@@ -47,7 +47,7 @@ int main(void)
     assert(t.phase == MT_DONE); /* no automatic repeat */
     for (unsigned fault = 0; fault < 5; ++fault) {
         t = start();
-        d = step(&t, 160, fault == 4 ? -20 : 0, 0,
+        d = step(&t, 160, fault == 4 ? -MOTOR_ENCODER_WRONG_DIRECTION_COUNTS - 1 : 0, 0,
                  fault != 0, fault != 1, fault == 2, false, fault != 3);
         zero(d); assert(t.phase == MT_ABORT);
     }

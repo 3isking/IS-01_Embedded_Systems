@@ -40,8 +40,16 @@ int main(void)
     assert(!d.left_duty && !d.right_duty && c.fault == EM_STALL);
     encoder_motor_reset(&c);
     encoder_motor_apply(&c, request(16, 16), 0, 0, 0, true);
-    d = encoder_motor_apply(&c, request(16, 16), 10, -20, 5, true);
+    d = encoder_motor_apply(&c, request(16, 16), 10,
+                            -MOTOR_ENCODER_WRONG_DIRECTION_COUNTS, 5, true);
+    assert(d.left_duty && c.fault == EM_OK); /* at the threshold: still driving */
+    d = encoder_motor_apply(&c, request(16, 16), 20,
+                            -MOTOR_ENCODER_WRONG_DIRECTION_COUNTS - 1, 10, true);
     assert(!d.left_duty && !d.right_duty && c.fault == EM_WRONG_DIRECTION);
+    encoder_motor_reset(&c);
+    encoder_motor_apply(&c, request(16, 16), 0, 0, 0, true);
+    d = encoder_motor_apply(&c, request(16, 16), MOTOR_ENCODER_STALL_MS - 10, 0, 50, true);
+    assert(d.left_duty && c.fault == EM_OK); /* just under the stall time */
     encoder_motor_reset(&c);
     d = encoder_motor_apply(&c, request(16, 16), 0, 0, 0, false);
     assert(!d.left_duty && !d.right_duty && c.fault == EM_INVALID);

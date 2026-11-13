@@ -214,7 +214,8 @@ void motor_task(INT stacd, void *exinf)
              * encoder retry, line wait or obstacle hold cannot restart us. */
             fault_restart_poll(decision.mode == ROBOT_FAULT_STOP &&
                 !decision.left_duty && !decision.right_duty &&
-                robot_stop_latched() != 0 && !robot_scan_active());
+                robot_stop_latched() != 0 && !robot_scan_active(),
+                commanded_motion);
         }
         runtime_end(&runtime_motor, work_start, in_w(TIMER_TIMERAWL));
         robot_wait_period(now, ROBOT_MOTOR_PERIOD_MS, TRUE);

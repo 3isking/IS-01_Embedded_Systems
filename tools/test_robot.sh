@@ -62,9 +62,12 @@ done
     "$root/testing/subsystem2/test_encoder_snapshot_retry.c" -o "$work/test_encoder_snapshot_retry"
 "$work/test_encoder_snapshot_retry"
 
-"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/testing/host" \
-    "$root/testing/subsystem2/test_fault_restart.c" -o "$work/test_fault_restart"
-"$work/test_fault_restart"
+for auto_recovery in 0 1; do
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/testing/host" \
+        -DROBOT_AUTO_RECOVERY_ENABLE="$auto_recovery" \
+        "$root/testing/subsystem2/test_fault_restart.c" -o "$work/test_fault_restart"
+    "$work/test_fault_restart"
+done
 
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror \
     "$root/testing/subsystem2/test_motion_test.c" \

@@ -20,6 +20,7 @@ void tk_ext_tsk(void);
 #include "../../app_program/robot_config.h"
 #include "../../app_program/subsystem2/drv_encoder.h"
 #include "../../app_program/subsystem2/drv_motor.h"
+#include "../../app_program/subsystem2/motor_config.h"
 #include "../../app_program/subsystem1/diagnostics.h"
 #include "../../app_program/subsystem1/telemetry.h"
 #include "../../app_program/runtime_stats.h"
@@ -37,8 +38,10 @@ static jmp_buf task_done;
 UW in_w(UW address) { assert(address == TIMER_TIMERAWL); return clock_ms * 1000u; }
 UW robot_now_ms(void) { return clock_ms; }
 void fault_restart_init(void) {}
-void fault_restart_poll(bool eligible)
+void fault_restart_poll(bool eligible, bool moving)
 {
+    assert(!(eligible && moving));
+    if (moving) assert(physical_left || physical_right);
     if (eligible) {
         assert(!physical_left && !physical_right);
         assert(stop_bits && published_mode == ROBOT_FAULT_STOP);
@@ -150,7 +153,8 @@ void robot_wait_period(UW start, UW period, BOOL interruptible)
     assert(period == ROBOT_MOTOR_PERIOD_MS && interruptible);
     clock_ms += period;
     if (scenario == CONTROL_GAP && clock_ms == 700) clock_ms += 50;
-    if (clock_ms >= 2000) longjmp(task_done, 1);
+    /* Long enough for the stall scenario to reach MOTOR_ENCODER_STALL_MS. */
+    if (clock_ms >= 1000 + MOTOR_ENCODER_STALL_MS) longjmp(task_done, 1);
 }
 void tk_ext_tsk(void) { assert(!"Unexpected motor ownership failure"); longjmp(task_done, 1); }
 #include "../../app_program/subsystem2/task_motor.c"

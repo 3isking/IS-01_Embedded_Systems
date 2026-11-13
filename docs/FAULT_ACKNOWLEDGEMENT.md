@@ -1,4 +1,33 @@
-# GP21 fault acknowledgement and restart
+# Fault recovery: automatic restart and GP21 acknowledgement
+
+## Automatic recovery (default)
+
+`ROBOT_AUTO_RECOVERY_ENABLE=1` in `app_program/robot_config.h`. When a
+**permanent** fault (motor or system bit latched, e.g. encoder stall) has held
+the robot in `FAULT_STOP` with zero duty and no scan for
+`ROBOT_AUTO_RECOVERY_DELAY_MS` (2 s), the motor task performs the same full
+watchdog reboot as a GP21 acknowledgement, without a button press.
+
+**The robot will move again on its own** once startup checks and dwell pass.
+Keep the course clear of people and hands while it is fault-stopped.
+
+- Sensor-only stops (line, range), `LINE_WAIT`, `OBSTACLE_HOLD` and encoder
+  retry are never auto-rebooted; they keep their own recovery policies.
+- At most `ROBOT_AUTO_RECOVERY_MAX` (3) consecutive automatic reboots. The
+  count survives the reboot in RP2040 `WATCHDOG_SCRATCH0` (tagged; scratch4-7
+  are left to the bootrom) and is cleared by a power cycle, a GP21
+  acknowledgement, or `ROBOT_AUTO_RECOVERY_CLEAR_MS` (10 s) of accumulated
+  fault-free driving.
+- When exhausted the robot stays stopped and prints `RESTART: automatic
+  recovery exhausted`. Fix the cause, then hold GP21 or power-cycle.
+- Faults during startup (before the motor task runs) still need a hardware
+  reset; the motor task cannot recover them.
+
+Serial: boot prints `RESTART: automatic recovery ON ... N of 3 consecutive
+attempts used`; each automatic reboot prints `RESTART: automatic recovery
+stop=0x..`. Set `ROBOT_AUTO_RECOVERY_ENABLE=0` for GP21-only behaviour.
+
+## GP21 manual acknowledgement (fallback)
 
 GP20 remains the calibration/diagnostic button. GP21 is reserved for normal
 operation fault acknowledgement. Hardware assumption: pressing GP21 connects
