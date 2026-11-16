@@ -63,8 +63,15 @@ int main(void)
     /* Leg lengths: 18 cm sideways at 45 deg = 255 mm; pass covers the rest */
     b = started(BP_SIDE_LEFT, &s);
     assert(b.out_mm == 255);
-    assert(b.pass_mm == (15 + 9) * 10 + ROBOT_BYPASS_US_TO_AXLE_MM +
+    int32_t want_pass = (15 + 9) * 10 + ROBOT_BYPASS_US_TO_AXLE_MM +
+                        ROBOT_BYPASS_MARGIN_MM - 255 * 707 / 1000;
+    if (want_pass < ROBOT_BYPASS_MIN_PASS_MM) want_pass = ROBOT_BYPASS_MIN_PASS_MM;
+    assert(b.pass_mm == want_pass);
+    /* A far, deep obstacle is not clamped: the margin applies in full */
+    assert(bypass_start(&b, BP_SIDE_LEFT, 18, 25, 20, 0, 0, 0));
+    assert(b.pass_mm == (25 + 20) * 10 + ROBOT_BYPASS_US_TO_AXLE_MM +
                         ROBOT_BYPASS_MARGIN_MM - 255 * 707 / 1000);
+    b = started(BP_SIDE_LEFT, &s);
 
     /* LEFT pivots counterclockwise first, RIGHT clockwise; pivots ignore BLOCKED */
     BypassInput blocked = ok_input(&s);
@@ -222,7 +229,7 @@ int main(void)
     /* Slow robot (~27 mm/s): the long pass leg must finish, not time out
      * at the fixed 6 s pivot limit (HW: aborted mid-pass, then drove off) */
     s = (Sim){0};
-    b = started(BP_SIDE_LEFT, &s);
+    assert(bypass_start(&b, BP_SIDE_LEFT, 18, 25, 20, s.t, s.l, s.r)); /* long pass leg */
     while (b.phase != BP_LEG_PASS) run_phase(&b, &s);
     uint32_t pass_start = s.t;
     while (b.phase == BP_LEG_PASS) {

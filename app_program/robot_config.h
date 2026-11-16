@@ -118,7 +118,12 @@
 #define ROBOT_BYPASS_DUTY 16               /* forward legs (percent) */
 #define ROBOT_BYPASS_PIVOT_DUTY 18         /* in-place pivots need more torque */
 #define ROBOT_BYPASS_US_TO_AXLE_MM 100     /* PLACEHOLDER: ultrasonic face back to the wheel axle */
-#define ROBOT_BYPASS_MARGIN_MM 30          /* axle travels this far past the obstacle */
+/* Where the car turns back toward the line, relative to the obstacle's far
+ * side (as estimated: front distance + width used as depth). Positive = axle
+ * goes this far past it; negative = turn in this much earlier. Was 30: the
+ * car ran too far ahead before converging. Too negative and the front corner
+ * can clip the obstacle on the turn-in (the forward sensor does not see it). */
+#define ROBOT_BYPASS_MARGIN_MM (-70)
 #define ROBOT_BYPASS_DEFAULT_DEPTH_CM 10   /* obstacle depth if width unknown */
 #define ROBOT_BYPASS_MIN_PASS_MM 100
 #define ROBOT_BYPASS_MIN_SHIFT_CM 5        /* sideways move is clamped to MIN..MAX */
