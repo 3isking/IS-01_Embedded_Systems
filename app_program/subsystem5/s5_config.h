@@ -85,7 +85,9 @@
  * ===================================================================== */
 #define S5_SERVO_US_CENTER	1400	/* not straight ahead at 0? tune this  */
 #define S5_SERVO_US_PER_DEG	11	/* +30 deg not 30 deg? tune this       */
-#define S5_SERVO_REVERSED	0	/* sweeps RIGHT first? set to 1        */
+#define S5_SERVO_REVERSED	1	/* sweeps RIGHT first? set to 1.  Was 0:
+					   scan was mirrored, so the bypass
+					   picked the blocked side             */
 #define S5_SERVO_DEG_MIN	(-40)	/* scan limits, left = negative        */
 #define S5_SERVO_DEG_MAX	40
 #define S5_SERVO_SETTLE_MS	60	/* faster settling per 10 deg; verify on hardware */

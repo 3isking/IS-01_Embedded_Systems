@@ -31,6 +31,8 @@
  *  - every forward leg needs fresh CLEAR range; BLOCKED pauses it (progress
  *    kept) and aborts after BP_BLOCKED_MAX_MS. Pivots turn in place, so a
  *    BLOCKED reading of the obstacle beside the car does not stop a pivot.
+ *  - between phases the car waits stopped (ROBOT_BYPASS_SETTLE_MS, longer
+ *    while the wheels still coast) and measures the next phase from there.
  *  - range FAULT/stale, a latched stop, invalid encoders, a wrong-direction
  *    wheel or a phase timeout abort at once. Stall is also caught by
  *    encoder_motor_apply() downstream.
@@ -57,7 +59,8 @@ typedef struct {
     bool paused;
     bool moved;            /* any wheel commanded since the start */
     uint8_t align_stage;   /* ALIGN: 0 wait white, 1 wait black -> done */
-    uint32_t phase_since, paused_since;
+    bool settling;         /* stopped between phases until the wheels are still */
+    uint32_t phase_since, paused_since, settle_since;
     int32_t origin[2];
     int32_t out_mm, pass_mm; /* planned leg lengths */
 } ObstacleBypass;
@@ -150,6 +153,8 @@ static inline void bypass_next(ObstacleBypass *b, uint8_t phase, uint32_t now,
     b->phase = phase; b->phase_since = now; b->paused = false;
     b->align_stage = 0;
     b->origin[0] = in->left; b->origin[1] = in->right;
+    /* The wheels are still turning the old way: wait before the new phase. */
+    b->settling = true; b->settle_since = now;
 }
 
 static inline RobotDecision bypass_step(ObstacleBypass *b, const BypassInput *in,
@@ -169,6 +174,20 @@ static inline RobotDecision bypass_step(ObstacleBypass *b, const BypassInput *in
         return bypass_abort(b, BP_WHY_RANGE_STALE);
     }
     if (!b->moved) b->phase_since = now; /* the wait does not eat the pivot timeout */
+    if (b->settling) {
+        /* Zero duty until the minimum pause has passed AND the counts have
+         * stopped changing (or the maximum is reached). The phase is then
+         * measured from where the car actually stopped, so coasting is
+         * neither a "wrong direction" nor part of the next leg/pivot. */
+        bool still = in->left == b->origin[0] && in->right == b->origin[1];
+        uint32_t waited = now - b->settle_since;
+        b->origin[0] = in->left; b->origin[1] = in->right;
+        if (waited < ROBOT_BYPASS_SETTLE_MS ||
+            (!still && waited < ROBOT_BYPASS_SETTLE_MAX_MS))
+            return bypass_zero(ROBOT_BYPASSING, 0);
+        b->settling = false;
+        b->phase_since = now; /* the pause does not eat the phase timeout */
+    }
 
     bool pivot = bypass_pivoting(b);
     int32_t now_counts[2] = {in->left, in->right};
@@ -215,6 +234,7 @@ static inline RobotDecision bypass_step(ObstacleBypass *b, const BypassInput *in
 
     if (b->phase == BP_LEG_IN && in->line_seen) {
         bypass_next(b, BP_CROSS, now, in);   /* bring the axle over the line */
+        b->settling = false; /* same direction: measure from the detection point */
         return bypass_zero(ROBOT_BYPASSING, 0);
     }
     if (b->phase == BP_ALIGN && !ROBOT_STRAIGHT_TEST) {

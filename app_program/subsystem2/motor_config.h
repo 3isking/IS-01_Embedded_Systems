@@ -31,11 +31,13 @@
  * before. LIMIT 0 restores the strict "first glitch faults" behaviour.
  * This hides occasional noise; it does NOT fix a bad wire or missing pull-up. */
 #ifndef ENCODER_GLITCH_LIMIT
-#define ENCODER_GLITCH_LIMIT 3u
+#define ENCODER_GLITCH_LIMIT 20u /* was 3: the right encoder still latched in normal driving */
 #endif
 #ifndef ENCODER_GLITCH_DECAY_COUNTS
-#define ENCODER_GLITCH_DECAY_COUNTS 290u /* 1/10 wheel rev (~6 mm) */
+#define ENCODER_GLITCH_DECAY_COUNTS 145u /* 1/20 wheel rev (~3 mm); was 290 */
 #endif
+/* Worst case with these values: a 20-glitch burst is ~40 counts (~2.7 mm) of
+ * odometry error; sustained, 1 glitch per 145 counts is under 1.5%. */
 
 /* Encoder motor feedback tuning. Geometry/counts above are the calibration
  * authority; leave these enabled for normal driving. Trim is PWM percentage

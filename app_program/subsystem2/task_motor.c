@@ -65,7 +65,7 @@ void motor_task(INT stacd, void *exinf)
     MotionTest motion_test = {0};
     EncoderMotorControl encoder_control = {0};
     EncoderSnapshotRetry snapshot_retry = {0};
-    bool snapshot_timeout_reported = false;
+    bool snapshot_timeout_reported = false, encoder_latch_stopped = false;
     UINT last_test_phase = 255, reported_encoder_faults = 0;
     if (ROBOT_MOTION_TEST) {
         gpio_set_pin(ROBOT_CAL_BUTTON_PIN, GPIO_MODE_IN);
@@ -258,6 +258,21 @@ void motor_task(INT stacd, void *exinf)
             /* Required in feedback/motion-test mode. Explicit open-loop
              * bypass skips ONLY encoder-derived actuation constraints. */
             decision = (RobotDecision){0, 0, ROBOT_FAULT_STOP, ROBOT_FAULT_MOTOR};
+        }
+        if (ROBOT_ENCODER_FEEDBACK_ENABLE && !ROBOT_MOTION_TEST && armed &&
+            (enc.left_invalid || enc.right_invalid) && !encoder_latch_stopped) {
+            /* A latched encoder never clears without a reboot. The fault used
+             * to be raised only when a wheel was next commanded, so a latch
+             * during a bypass or an obstacle hold (zero duty) left the robot
+             * stopped for good with nothing for automatic recovery to act on.
+             * Latch the motor fault now: fault_restart reboots as usual. */
+            encoder_latch_stopped = true;
+            decision = (RobotDecision){0, 0, ROBOT_FAULT_STOP, ROBOT_FAULT_MOTOR};
+            if (!encoder_control.fault)
+                diagnostic_send(&(RobotDiagnostic){.kind = DIAG_ENCODER_FAULT,
+                    .data.value = {EM_INVALID, (W)now, (W)enc.valid, (W)enc.read_status,
+                        (W)enc.left_invalid, (W)enc.right_invalid,
+                        enc.left_count, enc.right_count}});
         }
         /* Sensor history belongs to control.latched and its recovery dwell.
          * Do not reassert withdrawn sensor flags every stopped cycle. */

@@ -35,6 +35,15 @@ static void run_phase(ObstacleBypass *b, Sim *s)
     for (int i = 0; i < 2000 && b->phase == p; ++i) tick(b, s, ok_input(s));
     assert(b->phase != p);
 }
+/* Wait out the stopped pause between phases. */
+static void settle(ObstacleBypass *b, Sim *s)
+{
+    for (int i = 0; i < 200 && b->settling; ++i) {
+        RobotDecision d = tick(b, s, ok_input(s));
+        if (b->settling) assert(!d.left_duty && !d.right_duty);
+    }
+    assert(!b->settling);
+}
 
 int main(void)
 {
@@ -76,12 +85,13 @@ int main(void)
         assert(b.phase == order[i]);
     }
     /* Forward legs: both wheels forward; the return pivot turns right */
+    settle(&b, &s);
     d = tick(&b, &s, ok_input(&s));
     assert(d.left_duty == ROBOT_BYPASS_DUTY && d.right_duty == ROBOT_BYPASS_DUTY);
     BypassInput line = ok_input(&s);
     line.line_seen = true;
     tick(&b, &s, line);
-    assert(b.phase == BP_CROSS);                   /* sensors on tape, axle not yet */
+    assert(b.phase == BP_CROSS && !b.settling);    /* sensors on tape, axle not yet */
     int32_t cross_start = s.l;
     d = tick(&b, &s, line);                        /* drives straight over the tape */
     assert(d.left_duty == ROBOT_BYPASS_DUTY && d.right_duty == ROBOT_BYPASS_DUTY);
@@ -91,6 +101,10 @@ int main(void)
            encoder_distance_target_counts(ROBOT_BYPASS_SENSOR_TO_AXLE_MM, LEFT_ENCODER_COUNTS_PER_REV));
     /* ALIGN pivots back toward the line heading and hands over as soon as
      * a sensor reaches the tape: black at first (ignored) -> white -> black */
+    while (b.settling) {                           /* tape still under a sensor */
+        d = tick(&b, &s, line);
+        assert(b.settling ? !d.left_duty && !d.right_duty : d.left_duty < 0);
+    }
     d = tick(&b, &s, line);
     assert(d.left_duty < 0 && d.right_duty > 0 && b.align_stage == 0);
     for (int i = 0; i < 3; ++i) d = tick(&b, &s, ok_input(&s));
@@ -102,6 +116,7 @@ int main(void)
     s = (Sim){0};
     b = started(BP_SIDE_RIGHT, &s);
     while (b.phase != BP_LEG_IN) run_phase(&b, &s);
+    settle(&b, &s);
     tick(&b, &s, line);
     run_phase(&b, &s);
     assert(b.phase == BP_ALIGN);
@@ -116,6 +131,7 @@ int main(void)
     b = started(BP_SIDE_LEFT, &s);
     run_phase(&b, &s);
     assert(b.phase == BP_LEG_OUT);
+    settle(&b, &s);
     for (int i = 0; i < 20; ++i) tick(&b, &s, ok_input(&s));
     int32_t moved = s.l;
     d = tick(&b, &s, blocked);
@@ -163,6 +179,36 @@ int main(void)
     wrong.left = MOTOR_ENCODER_WRONG_DIRECTION_COUNTS + 1; /* left should go backwards */
     bypass_step(&b, &wrong, 0);
     assert(b.phase == BP_ABORT && b.why == BP_WHY_WRONG_DIRECTION);
+
+    /* Phase change with the wheels still coasting the old way (HW: turned,
+     * then stopped): after the left pivot the left wheel rolls on backwards
+     * well past the wrong-direction limit. The car must wait stopped, then
+     * drive the leg measured from where it came to rest. */
+    s = (Sim){0};
+    b = started(BP_SIDE_LEFT, &s);
+    run_phase(&b, &s);
+    assert(b.phase == BP_LEG_OUT && b.settling);
+    for (int i = 0; i < 30; ++i) {              /* 300 ms > SETTLE_MS, still rolling */
+        s.l -= 10; s.r += 10;
+        d = tick(&b, &s, ok_input(&s));
+        assert(!d.left_duty && !d.right_duty && b.phase == BP_LEG_OUT && b.settling);
+    }
+    int32_t rest = s.l;
+    tick(&b, &s, ok_input(&s));                 /* first still sample */
+    d = tick(&b, &s, ok_input(&s));
+    assert(!b.settling && d.left_duty == ROBOT_BYPASS_DUTY && d.right_duty == ROBOT_BYPASS_DUTY);
+    run_phase(&b, &s);
+    assert(b.phase == BP_PIVOT_PASS);
+    assert(s.l - rest >= encoder_distance_target_counts(b.out_mm, LEFT_ENCODER_COUNTS_PER_REV));
+    /* Counts that never settle (noise): start anyway after the maximum */
+    s = (Sim){0};
+    b = started(BP_SIDE_LEFT, &s);
+    run_phase(&b, &s);
+    for (uint32_t t = 0; t <= ROBOT_BYPASS_SETTLE_MAX_MS && b.settling; t += 10) {
+        s.l -= 1;
+        tick(&b, &s, ok_input(&s));
+    }
+    assert(!b.settling && b.phase == BP_LEG_OUT);
 
     /* Stalled wheels: phase timeout */
     s = (Sim){0};
@@ -249,6 +295,6 @@ int main(void)
     assert(g.action == BP_GATE_SKIP && g.stale);   /* never act on old geometry */
     for (unsigned i = 0; i < BP_SKIP_COUNT; ++i) assert(bypass_skip_str((uint8_t)i)[0] != '?');
 
-    puts("Obstacle bypass tests passed (plan, phases, pause/abort on BLOCKED, faults, timeout, line search).");
+    puts("Obstacle bypass tests passed (plan, phases, pause/abort on BLOCKED, settle between phases, faults, timeout, line search).");
     return 0;
 }

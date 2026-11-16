@@ -132,6 +132,12 @@
 #define ROBOT_BYPASS_PHASE_TIMEOUT_MS 6000u /* pivots; legs add length at MIN_SPEED */
 #define ROBOT_BYPASS_MIN_SPEED_MM_S 20     /* slowest believable leg speed */
 #define ROBOT_BYPASS_FRESH_WAIT_MS 1000u  /* wait for a fresh forward ping after the scan */
+/* Stopped pause between phases. A pivot reverses a wheel: without the pause
+ * the wheel is still coasting the old way when the next phase starts, which
+ * reads as "wheel wrong direction" (abort after the first turn) and puts the
+ * coast into the next leg's distance. Extended up to MAX while counts change. */
+#define ROBOT_BYPASS_SETTLE_MS 200u
+#define ROBOT_BYPASS_SETTLE_MAX_MS 1000u
 #define ROBOT_BYPASS_DECISION_MAX_AGE_MS 1500u /* only act on a fresh scan decision */
 #define ROBOT_BYPASS_MAX_ATTEMPTS 3u       /* consecutive failed bypasses, then stay */
 #if ROBOT_BYPASS_ENABLE && !ROBOT_ENCODER_FEEDBACK_ENABLE
