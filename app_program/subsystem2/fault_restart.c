@@ -44,7 +44,7 @@ static void reboot(unsigned next_attempts, const char *reason)
     motor_stop();
     robot_request_stop(ROBOT_FAULT_SYSTEM);
     out_w(WATCHDOG_SCRATCH0, fault_auto_encode(next_attempts));
-    tm_printf((UB*)"RESTART: %s stop=0x%x; motors OFF. Rebooting; position history discarded. Startup may re-arm automatically.\n",
+        tm_printf((UB*)"RESTART: %s stop=0x%x; motors OFF. Rebooting; position history discarded. Startup may re-arm automatically.\n",
               reason, (UINT)robot_stop_latched());
     tk_dly_tsk(100); /* best-effort USB log drain with PWM already zero */
     motor_stop();

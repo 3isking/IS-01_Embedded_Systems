@@ -250,18 +250,18 @@ EXPORT void telem_barcode_debug_drain(void)
     for (unsigned n = 0; n < 8 && mbf_barcode_debug > 0; ++n) {
         if (tk_rcv_mbf(mbf_barcode_debug, &e, TMO_POL) != (INT)sizeof(e)) break;
         if (e.kind == BARCODE_DEBUG_STATUS) {
-            tm_printf((UB*)"BC: t=%u ms GP28 raw=%u min/max=%u/%u level=%d/1000 %s adc=%s decode=%s edges=%u samples=%u adc_err=%u gap_max=%u us\n",
-                      (UINT)(e.time_us / 1000u), (UINT)e.raw, (UINT)e.min_raw,
-                      (UINT)e.max_raw, (INT)e.level, e.black_now ? "BLACK" : "WHITE",
-                      e.adc_ok ? "OK" : "FAIL", e.enabled ? "ON" : "OFF",
-                      (UINT)e.edges, (UINT)e.samples, (UINT)e.adc_errors, (UINT)e.max_gap_us);
-            tm_printf((UB*)"BC: cal white=%u black=%u switch_black~%d switch_white~%d levels=%u/%u active=%u runs=%u/9 chars=%u narrow=%u us bias=%d us\n",
-                      (UINT)e.white, (UINT)e.black,
-                      (INT)e.white + ((INT)e.black - e.white) * ROBOT_BARCODE_BLACK_LEVEL / 1000,
-                      (INT)e.white + ((INT)e.black - e.white) * ROBOT_BARCODE_WHITE_LEVEL / 1000,
-                      (UINT)ROBOT_BARCODE_BLACK_LEVEL, (UINT)ROBOT_BARCODE_WHITE_LEVEL,
-                      (UINT)e.active, (UINT)e.count, (UINT)e.length, (UINT)e.narrow_us,
-                      (INT)e.bias_us);
+            // tm_printf((UB*)"BC: t=%u ms GP28 raw=%u min/max=%u/%u level=%d/1000 %s adc=%s decode=%s edges=%u samples=%u adc_err=%u gap_max=%u us\n",
+            //           (UINT)(e.time_us / 1000u), (UINT)e.raw, (UINT)e.min_raw,
+            //           (UINT)e.max_raw, (INT)e.level, e.black_now ? "BLACK" : "WHITE",
+            //           e.adc_ok ? "OK" : "FAIL", e.enabled ? "ON" : "OFF",
+            //           (UINT)e.edges, (UINT)e.samples, (UINT)e.adc_errors, (UINT)e.max_gap_us);
+            // tm_printf((UB*)"BC: cal white=%u black=%u switch_black~%d switch_white~%d levels=%u/%u active=%u runs=%u/9 chars=%u narrow=%u us bias=%d us\n",
+            //           (UINT)e.white, (UINT)e.black,
+            //           (INT)e.white + ((INT)e.black - e.white) * ROBOT_BARCODE_BLACK_LEVEL / 1000,
+            //           (INT)e.white + ((INT)e.black - e.white) * ROBOT_BARCODE_WHITE_LEVEL / 1000,
+            //           (UINT)ROBOT_BARCODE_BLACK_LEVEL, (UINT)ROBOT_BARCODE_WHITE_LEVEL,
+            //           (UINT)e.active, (UINT)e.count, (UINT)e.length, (UINT)e.narrow_us,
+            //           (INT)e.bias_us);
         } else if (e.kind == BARCODE_DEBUG_EDGE) {
             int64_t adjusted = code39_adjust_width(e.width_us, !e.black_now, e.bias_us);
             char classification = adjusted > 0 && adjusted <= UINT32_MAX
@@ -269,16 +269,16 @@ EXPORT void telem_barcode_debug_drain(void)
             const char *width = classification == 'S' ? "SHORT" :
                                 classification == 'L' ? "LONG" :
                                 classification == '!' ? "TOO_FAST" : "UNKNOWN";
-            tm_printf((UB*)"BC: t=%u ms %s->%s raw=%u level=%d ended_%s=%u us %s narrow=%u us bias=%d us\n",
+            tm_printf((UB*)"BC: t=%u ms %s->%s raw=%u level=%d ended_%s=%u us %s narrow=%u wide=%u bias=%d us\n",
                       (UINT)(e.time_us / 1000u), e.black_now ? "WHITE" : "BLACK",
                       e.black_now ? "BLACK" : "WHITE", (UINT)e.raw, (INT)e.level,
                       e.black_now ? "space" : "bar", (UINT)e.width_us, width,
-                      (UINT)e.narrow_us, (INT)e.bias_us);
+                      (UINT)e.narrow_us, (UINT)e.wide_us, (INT)e.bias_us);
         } else {
-            tm_printf((UB*)"BC: t=%u ms %s char=%c active=%u runs=%u/9 chars=%u narrow=%u us bias=%d us text=[%s]\n",
-                      (UINT)(e.time_us / 1000u), code39_event_name((Code39Event)e.event),
-                      e.character ? e.character : '?', (UINT)e.active, (UINT)e.count,
-                      (UINT)e.length, (UINT)e.narrow_us, (INT)e.bias_us, e.text);
+            // tm_printf((UB*)"BC: t=%u ms %s char=%c active=%u runs=%u/9 chars=%u narrow=%u us bias=%d us text=[%s]\n",
+            //           (UINT)(e.time_us / 1000u), code39_event_name((Code39Event)e.event),
+            //           e.character ? e.character : '?', (UINT)e.active, (UINT)e.count,
+            //           (UINT)e.length, (UINT)e.narrow_us, (INT)e.bias_us, e.text);
             /* Completed text is independently queued as a priority result;
              * debug queue overflow must not lose or duplicate that report. */
         }

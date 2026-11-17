@@ -73,6 +73,23 @@ int main(void)
     assert(code39_width_class(60000, 20000) == 'L');
     assert(code39_width_class(32000, 20000) == '?');
     assert(code39_width_class(100000, 20000) == '?');
+
+    Code39 buffered = {0};
+    uint32_t buffered_time = 0;
+    hold(&buffered, true, &buffered_time, 200000);
+    hold(&buffered, false, &buffered_time, 250000);
+    symbol(&buffered, &buffered_time, 0x094, 20000);
+    hold(&buffered, false, &buffered_time, CODE39_TEST_SAMPLE_US);
+    assert(buffered.event == CODE39_START && buffered.timing_valid);
+    assert(buffered.start_offset == 2 && buffered.start_run_index == 2);
+    assert(buffered.narrow == 20000 && buffered.wide == 60000);
+    hold(&buffered, false, &buffered_time, 20000);
+    symbol(&buffered, &buffered_time, 0x109, 20000);
+    hold(&buffered, false, &buffered_time, CODE39_TEST_SAMPLE_US);
+    assert(buffered.event == CODE39_CHAR && buffered.character == 'A');
+    assert(buffered.length == 1 && !strcmp(buffered.text, "A") &&
+           buffered.ring_count == 20);
+
     for (unsigned width = 15000; width <= 30000; width += 5000) {
         Code39 c = {0};
         uint32_t t = UINT32_MAX - 100000;
@@ -192,6 +209,21 @@ int main(void)
     hold(&c, false, &t, 20000);
     hold(&c, true, &t, 5000); /* insufficient trailing quiet */
     assert(events[CODE39_RESET_TRAILING_QUIET] == 1);
+
+    code39_reset(&c);
+    t = 0;
+    results = 0;
+    hold(&c, false, &t, 250000);
+    symbol(&c, &t, 0x094, 20000);
+    hold(&c, false, &t, 20000);
+    for (unsigned i = 0; i < CODE39_MAX_TEXT; ++i) {
+        symbol(&c, &t, 0x109, 20000);
+        hold(&c, false, &t, 20000);
+    }
+    symbol(&c, &t, 0x094, 20000);
+    hold(&c, false, &t, 250000);
+    assert(results == 1 && strlen(decoded) == CODE39_MAX_TEXT);
+    for (unsigned i = 0; i < CODE39_MAX_TEXT; ++i) assert(decoded[i] == 'A');
 
     code39_reset(&c);
     memset(events, 0, sizeof(events));
@@ -315,6 +347,6 @@ int main(void)
         hold(&c, false, &t, 1100000);
         assert(results == 1 && !strcmp(decoded, "F"));
     }
-    printf("Code 39 tests passed at %u us sampling (captured scans, full alphabet/bias, framed F, rejection guards).\n",
+    printf("Code 39 tests passed at %u us sampling (ring calibration/start, captured scans, full alphabet/bias, rejection guards).\n",
            (unsigned)CODE39_TEST_SAMPLE_US);
 }

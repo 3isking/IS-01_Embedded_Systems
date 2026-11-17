@@ -52,9 +52,9 @@ static void print_record(const RobotDiagnostic *r)
     const W *v = r->data.value;
     switch (r->kind) {
     case DIAG_ODO:
-        tm_printf((UB*)"ODO: left=%d right=%d distance=%d mm speed=%d mm/s yaw=%d mdeg valid=%u invalid=%u/%u glitch=%u/%u\n",
-            v[0], v[1], v[2], v[3], v[4], (UW)v[5], (UW)v[6], (UW)v[7],
-            (UW)v[8], (UW)v[9]);
+        // tm_printf((UB*)"ODO: left=%d right=%d distance=%d mm speed=%d mm/s yaw=%d mdeg valid=%u invalid=%u/%u glitch=%u/%u\n",
+        //     v[0], v[1], v[2], v[3], v[4], (UW)v[5], (UW)v[6], (UW)v[7],
+        //     (UW)v[8], (UW)v[9]);
         break;
     case DIAG_ENCODER_FAULT: {
         static const char *const status[] = {
@@ -62,33 +62,35 @@ static void print_record(const RobotDiagnostic *r)
         };
         const char *read = v[3] >= 0 && v[3] < 4 ? status[v[3]] : "UNKNOWN";
         BOOL coherent = v[3] == ENCODER_READ_OK || v[3] == ENCODER_READ_CAPTURE_INVALID;
-        tm_printf((UB*)"MOTOR: encoder feedback stop reason=%u (1 invalid, 2 stall, 3 wrong direction) t=%u ms valid=%u read=%s counters=%s invalid_left=%u invalid_right=%u count_left=%d count_right=%d\n",
-            (UW)v[0], (UW)v[1], (UW)v[2], read, coherent ? "VALID" : "UNAVAILABLE",
-            (UW)v[4], (UW)v[5], v[6], v[7]);
+        // tm_printf((UB*)"MOTOR: encoder feedback stop reason=%u (1 invalid, 2 stall, 3 wrong direction) t=%u ms valid=%u read=%s counters=%s invalid_left=%u invalid_right=%u count_left=%d count_right=%d\n",
+        //     (UW)v[0], (UW)v[1], (UW)v[2], read, coherent ? "VALID" : "UNAVAILABLE",
+        //     (UW)v[4], (UW)v[5], v[6], v[7]);
+        tm_printf((UB*)"MOTOR: EncodeStopWhy=%u invalid_left=%u invalid_right=%u \n",
+            (UW)v[0], (UW)v[4], v[5]);
         break;
     }
     case DIAG_OBSTACLE_BYPASS:
-        tm_printf((UB*)"BYPASS: %s side=%s%s%s out=%d mm pass=%d mm attempt=%u\n",
-            bypass_phase_str((uint8_t)v[0]),
-            v[2] == BP_SIDE_LEFT ? "LEFT" : v[2] == BP_SIDE_RIGHT ? "RIGHT" : "-",
-            v[1] ? " reason=" : "", v[1] ? bypass_why_str((uint8_t)v[1]) : "",
-            v[3], v[4], (UW)v[5]);
+        // tm_printf((UB*)"BYPASS: %s side=%s%s%s out=%d mm pass=%d mm attempt=%u\n",
+        //     bypass_phase_str((uint8_t)v[0]),
+        //     v[2] == BP_SIDE_LEFT ? "LEFT" : v[2] == BP_SIDE_RIGHT ? "RIGHT" : "-",
+        //     v[1] ? " reason=" : "", v[1] ? bypass_why_str((uint8_t)v[1]) : "",
+        //     v[3], v[4], (UW)v[5]);
         break;
     case DIAG_BYPASS_SKIP:
-        tm_printf((UB*)"BYPASS: not started -- %s%s (decision #%u side=%s age=%u ms mode=%u failures=%u)\n",
-            bypass_skip_str((uint8_t)v[0]), v[1] ? ", decision went stale" : "",
-            (UW)v[2], v[3] == BP_SIDE_LEFT ? "LEFT" : v[3] == BP_SIDE_RIGHT ? "RIGHT" : "-",
-            (UW)v[4], (UW)v[5], (UW)v[6]);
+        // tm_printf((UB*)"BYPASS: not started -- %s%s (decision #%u side=%s age=%u ms mode=%u failures=%u)\n",
+        //     bypass_skip_str((uint8_t)v[0]), v[1] ? ", decision went stale" : "",
+        //     (UW)v[2], v[3] == BP_SIDE_LEFT ? "LEFT" : v[3] == BP_SIDE_RIGHT ? "RIGHT" : "-",
+        //     (UW)v[4], (UW)v[5], (UW)v[6]);
         break;
     case DIAG_ENCODER_BYPASS:
         tm_printf((UB*)"WARNING: ENCODER FEEDBACK DISABLED -- open-loop mode; no encoder invalid/stall/wrong-direction stops or sync trim. Bad odometry remains invalid.\n");
         break;
     case DIAG_ENCODER_CAPTURE:
-        tm_printf((UB*)"ENCODER: %s invalid capture t=%u us prev=%u captured=%u cause=%u [jump=%u bothA=%u bothB=%u] edges=0x%08x count=%d\n",
-            v[0] ? "RIGHT" : "LEFT", (UW)v[1], (UW)v[2], (UW)v[3], (UW)v[4],
-            (UW)!!(v[4] & ENCODER_CAPTURE_PHASE_JUMP),
-            (UW)!!(v[4] & ENCODER_CAPTURE_BOTH_A),
-            (UW)!!(v[4] & ENCODER_CAPTURE_BOTH_B), (UW)v[5], v[6]);
+        // tm_printf((UB*)"ENCODER: %s invalid capture t=%u us prev=%u captured=%u cause=%u [jump=%u bothA=%u bothB=%u] edges=0x%08x count=%d\n",
+        //     v[0] ? "RIGHT" : "LEFT", (UW)v[1], (UW)v[2], (UW)v[3], (UW)v[4],
+        //     (UW)!!(v[4] & ENCODER_CAPTURE_PHASE_JUMP),
+        //     (UW)!!(v[4] & ENCODER_CAPTURE_BOTH_A),
+        //     (UW)!!(v[4] & ENCODER_CAPTURE_BOTH_B), (UW)v[5], v[6]);
         break;
     case DIAG_MOTION_PHASE: {
         static const char *const names[] = {"WAIT: release then press GP20 to start",
@@ -110,8 +112,8 @@ static void print_record(const RobotDiagnostic *r)
             range_name(v[0]), range_name(v[1]), v[2], v[3], v[4], v[5], v[6]);
         break;
     case DIAG_US_SAMPLE:
-        tm_printf((UB*)"ultrasonic: %d.%d cm filtered %d cm %s rise=%d us echo=%d us clear=%d/%d\n",
-            v[0] / 10, v[0] % 10, v[1], range_name(v[2]), v[3], v[4], v[5], S5_CLEAR_COUNT);
+        // tm_printf((UB*)"ultrasonic: %d.%d cm filtered %d cm %s rise=%d us echo=%d us clear=%d/%d\n",
+        //     v[0] / 10, v[0] % 10, v[1], range_name(v[2]), v[3], v[4], v[5], S5_CLEAR_COUNT);
         break;
     case DIAG_US_ERROR:
         tm_printf((UB*)"ultrasonic: %s (code=%d Trig=GP%d Echo=GP%d pin=%d rise=%d us pulse=%d us ok=%u err=%u)\n",

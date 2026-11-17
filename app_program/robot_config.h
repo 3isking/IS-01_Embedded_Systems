@@ -37,7 +37,7 @@
 #define ROBOT_NAV_LOG 0
 #endif
 #ifndef ROBOT_MOVEMENT_SERIAL_ONLY
-#define ROBOT_MOVEMENT_SERIAL_ONLY 1
+#define ROBOT_MOVEMENT_SERIAL_ONLY 0
 #endif
 /* Encoder feedback restored: 1 enables sync trim and invalid-feedback,
  * stall and wrong-direction stops. 0 is a temporary open-loop bypass only;

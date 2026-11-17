@@ -94,7 +94,7 @@ LOCAL void do_scan(const char *why)
 	er = scan_run(&scan_buf);
 	servo_off(); /* centred by scan_run; no servo pulses during driving */
 	robot_scan_end();
-	tm_printf((UB*)"scan: completed (%s) -- sensor centred, servo pulses off\n", why);
+	// tm_printf((UB*)"scan: completed (%s) -- sensor centred, servo pulses off\n", why);
 	if (er == E_OK) {
 		er = scan_analyse(&scan_buf);
 		if (er == E_NOEXS) {
@@ -114,15 +114,15 @@ LOCAL void do_scan(const char *why)
 		tk_get_tim(&t);
 		last_scan_ms = t.lo;
 	}
-	tm_printf((UB*)"DECISION: obstacle #%u -> %s (%s) | clear L %u R %u cm,"
-		  " need %u | shift %u cm\n",
-		  obstacle_scan_count,
-		  scan_buf.side == S5_SIDE_LEFT ? "LEFT" :
-		  scan_buf.side == S5_SIDE_RIGHT ? "RIGHT" : "NONE (stay stopped)",
-		  obstacle_why_str(scan_buf.why),
-		  (UINT)scan_buf.clear_left_cm, (UINT)scan_buf.clear_right_cm,
-		  (UINT)(S5_CAR_WIDTH_CM + 2 * S5_BYPASS_CLEAR_CM),
-		  (UINT)scan_buf.shift_cm);
+	// tm_printf((UB*)"DECISION: obstacle #%u -> %s (%s) | clear L %u R %u cm,"
+	// 	  " need %u | shift %u cm\n",
+	// 	  obstacle_scan_count,
+	// 	  scan_buf.side == S5_SIDE_LEFT ? "LEFT" :
+	// 	  scan_buf.side == S5_SIDE_RIGHT ? "RIGHT" : "NONE (stay stopped)",
+	// 	  obstacle_why_str(scan_buf.why),
+	// 	  (UINT)scan_buf.clear_left_cm, (UINT)scan_buf.clear_right_cm,
+	// 	  (UINT)(S5_CAR_WIDTH_CM + 2 * S5_BYPASS_CLEAR_CM),
+	// 	  (UINT)scan_buf.shift_cm);
 	{
 		RobotObstacle ob = {
 			.timestamp_ms = robot_now_ms(),
@@ -139,14 +139,14 @@ LOCAL void do_scan(const char *why)
 		telem_log(TELEM_SRC_ULTRA, TELEM_EVT_SIDE, (H)scan_buf.side);
 		telem_log(TELEM_SRC_ULTRA, TELEM_EVT_WHY, (H)scan_buf.why);
 	}
-	if (scan_buf.valid) {
-		tm_printf((UB*)"WIDTH: obstacle #%u estimated width=%s%u cm, distance=%u cm, scan=%u ms\n",
-			  obstacle_scan_count, scan_buf.clipped ? ">=" : "", (UINT)scan_buf.width_cm,
-			  (UINT)scan_buf.closest_cm, scan_buf.duration_ms);
-	} else {
-		tm_printf((UB*)"WIDTH: obstacle #%u unavailable -- incomplete edges or invalid readings\n",
-			  obstacle_scan_count);
-	}
+	// if (scan_buf.valid) {
+	// 	tm_printf((UB*)"WIDTH: obstacle #%u estimated width=%s%u cm, distance=%u cm, scan=%u ms\n",
+	// 		  obstacle_scan_count, scan_buf.clipped ? ">=" : "", (UINT)scan_buf.width_cm,
+	// 		  (UINT)scan_buf.closest_cm, scan_buf.duration_ms);
+	// } else {
+	// 	tm_printf((UB*)"WIDTH: obstacle #%u unavailable -- incomplete edges or invalid readings\n",
+	// 		  obstacle_scan_count);
+	// }
 	// scan_print(&scan_buf);
 #if S5_SCAN_POINTS_LOG
 	{

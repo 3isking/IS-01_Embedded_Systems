@@ -27,6 +27,7 @@
 #define ATOMIC_CLR      0x3000u
 
 static uint16_t white[3], black[3];
+static Code39 barcode;
 
 static bool ready_within_us(UW timeout)
 {
@@ -126,6 +127,7 @@ static void publish_barcode_debug(BarcodeDebug *debug, const Code39 *decoder,
 {
     debug->kind = kind;
     debug->narrow_us = decoder->narrow;
+    debug->wide_us = decoder->wide;
     debug->bias_us = decoder->bias_us;
     debug->active = decoder->active;
     debug->count = decoder->count;
@@ -170,7 +172,7 @@ void line_sensors_task(INT stacd, void *exinf)
     tm_printf((UB*)"LINE: %s. WHITE=%u/%u/%u BLACK=%u/%u/%u. Place black line BETWEEN GP26/GP27; both sensors on white.\n",
               ROBOT_SKIP_IR_CALIBRATION ? "preset calibration loaded" : "calibrated",
               white[0], white[1], white[2], black[0], black[1], black[2]);
-    Code39 barcode = {0};
+    code39_reset(&barcode);
     bool barcode_black = false;
 #if ROBOT_BARCODE_DEBUG
     BarcodeDebug debug = {.white = white[2], .black = black[2], .min_raw = 4095};
