@@ -43,7 +43,11 @@
 #define TOPIC_EVENT             "robot/IS01/event"
 #define TOPIC_LOG               "robot/IS01/log"
 #define TOPIC_BARCODE           "robot/IS01/barcode/raw"
+#define TOPIC_BARCODE_ADC       "robot/IS01/barcode/adc"
 #define MQTT_UTK_LOG_MAX        2 /* bounded work; status/events go first */
+/* Raw GP28 ADC: one ~400-byte packet per 200 ms, more to drain a backlog. Not
+ * in MQTT_UTK_TELEM_BYTES, so it never displaces status, timings or events. */
+#define MQTT_UTK_ADC_MAX        TELEM_BARCODE_ADC_PER_TICK
 
 static mqtt_client_t	*client;
 static ip_addr_t	broker_addr;
@@ -92,6 +96,8 @@ static void telem_timeout(void *arg)
 	static int pending_len;
 	static char barcode_pending[TELEM_BARCODE_JSON_MAX];
 	static int barcode_length, log_pending_consume;
+	static char adc_pending[TELEM_BARCODE_ADC_JSON_MAX];
+	static int adc_length;
 	unsigned int start = telem_net_clock_us(), bytes = 0;
 	int len;
 	(void)arg;
@@ -135,6 +141,22 @@ static void telem_timeout(void *arg)
 			}
 			bytes += (unsigned int)pending_len;
 			pending_len = 0;
+		}
+		/* Raw ADC after events, bounded by count and transport, NOT by the
+		 * work budget: on the robot one status publish alone takes 1-4 ms
+		 * (cyw43 SPI), so a 500 us gate skipped ADC on most ticks and about
+		 * half of the batches were dropped. Logs are not budgeted either.
+		 * Keep a rejected packet unchanged for the next tick. */
+		for (int n = 0; n < MQTT_UTK_ADC_MAX; ++n) {
+			if (!adc_length)
+				adc_length = telem_net_barcode_adc(adc_pending, sizeof(adc_pending));
+			if (adc_length <= 0) break;
+			if (mqtt_publish(client, TOPIC_BARCODE_ADC, adc_pending, (u16_t)adc_length,
+					 0, 0, publish_done_cb, NULL) != ERR_OK) {
+				telem_net_publish_failed();
+				break;
+			}
+			adc_length = 0;
 		}
 		/* Best-effort serial mirror. On output-ring backpressure retain the
 		 * chunk for next tick. No completion callback that prints errors:

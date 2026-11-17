@@ -69,6 +69,11 @@
 #define ROBOT_BARCODE_DEBUG 1 /* buffered sensor, edge and decoder diagnostics */
 #endif
 #define ROBOT_BARCODE_STATUS_MS 500u /* live raw/min/max even with no edges */
+#ifndef ROBOT_BARCODE_ADC_STREAM
+/* Publish GP28's raw ADC (averaged to 250 Hz) on robot/IS01/barcode/adc so the
+ * dashboard can find narrow bars too weak for the thresholds below. */
+#define ROBOT_BARCODE_ADC_STREAM 1
+#endif
 /* GP28 ONLY: normalised 0=white, 1000=black. A smaller hysteresis band
  * detects weaker black bars and returns to white sooner in narrow gaps.
  * GP26/GP27 steering thresholds and all Code 39 checks stay unchanged. */

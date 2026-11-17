@@ -94,5 +94,10 @@
 /* MQTT send queue: lwIP's default is 256 bytes, too small for a telemetry
  * snapshot plus a few events in one 200 ms tick (telemetry, Buddy 1). */
 #define MQTT_OUTPUT_RINGBUF_SIZE    1024
+/* Even QoS 0 publishes hold a request slot until TCP acknowledges them.
+ * One 200 ms tick can send status, timings, 4 events, 3 raw-ADC and 2 log
+ * packets plus the heartbeat (12); lwIP's default of 4 would reject the
+ * later ones, and a slow ACK carries slots over into the next tick. */
+#define MQTT_REQ_MAX_IN_FLIGHT      16
 
 #endif /* LWIP_LWIPOPTS_H */

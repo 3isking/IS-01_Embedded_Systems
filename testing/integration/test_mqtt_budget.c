@@ -9,6 +9,7 @@ static mqtt_client_t fake_client = {1};
 static unsigned attempts, failures, event_takes, status_len, event_len, event_count;
 static unsigned fail_at, cost_us, now_us, armed, formats;
 static unsigned raw_len, raw_count, raw_takes;
+static unsigned adc_len, adc_count, adc_takes;
 static char first_byte[16];
 mqtt_client_t *mqtt_client_new(void) { return &fake_client; }
 int mqtt_client_is_connected(mqtt_client_t *c) { return c && c->connected; }
@@ -63,6 +64,14 @@ int telem_net_barcode(char *buf, int max)
     --raw_count; ++raw_takes;
     memset(buf, 'R', raw_len);
     return (int)raw_len;
+}
+int telem_net_barcode_adc(char *buf, int max)
+{
+    if (!adc_count) return 0;
+    assert(adc_len < (unsigned)max);
+    --adc_count; ++adc_takes;
+    memset(buf, 'D', adc_len);
+    return (int)adc_len;
 }
 int telem_net_log_peek(char *buf, int max) { (void)buf; (void)max; return 0; }
 int telem_net_log_consume(int size) { (void)size; return 1; }
@@ -119,7 +128,32 @@ int main(void)
     attempts = 0; status_len = 0;
     telem_timeout(NULL);
     assert(attempts == 1 && first_byte[0] == 'R' && raw_takes == 2);
+
+    /* Raw ADC: at most TELEM_BARCODE_ADC_PER_TICK per tick, after status,
+     * outside the 768-byte cap (511 + 3 * 400 bytes would exceed it). */
+    _Static_assert(TELEM_BARCODE_ADC_PER_TICK == 3, "update the counts below");
+    attempts = 0; status_len = 511; adc_len = 400; adc_count = 4;
+    telem_timeout(NULL);
+    assert(attempts == 4 && first_byte[0] == 'S' && first_byte[1] == 'D' &&
+           first_byte[3] == 'D' && adc_takes == 3 && adc_count == 1);
+    /* A rejected packet is retried unchanged, not re-taken or lost. */
+    attempts = 0; status_len = 0; fail_at = 1;
+    unsigned failed_before = failures;
+    telem_timeout(NULL);
+    assert(attempts == 1 && adc_takes == 4 && failures == failed_before + 1);
+    attempts = 0; fail_at = 0;
+    telem_timeout(NULL);
+    assert(attempts == 1 && first_byte[0] == 'D' && adc_takes == 4);
+    /* Slow publishes (cyw43 SPI: 1-4 ms each on the robot) skip events but
+     * NOT raw ADC, which the 500 us budget used to starve. */
+    attempts = 0; status_len = 300; cost_us = 2000; adc_count = 3; event_count = 1;
+    takes = event_takes;
+    telem_timeout(NULL);
+    assert(attempts == 4 && first_byte[0] == 'S' && first_byte[1] == 'D' &&
+           first_byte[3] == 'D' && adc_takes == 7 && adc_count == 0);
+    assert(event_takes == takes && event_count == 1);
+    cost_us = 0; event_count = 0;
     assert(formats == 0);
-    puts("MQTT budget passed (no formatting, retained events/raw timings, time/byte caps).");
+    puts("MQTT budget passed (no formatting, retained events/raw timings/ADC, time/byte caps).");
     return 0;
 }

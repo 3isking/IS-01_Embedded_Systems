@@ -47,6 +47,7 @@ The "Broker" pill shows the dashboard's own connection to Mosquitto; the
 | `robot/IS01/event` | mode changes, obstacle decisions | Events |
 | `robot/IS01/log` | serial log text | Serial log; `RESTART:`/`MOTOR:`/`ENCODER:`/`BYPASS:`/`DECISION:` lines also go to Events; `ODO:` lines give the encoder glitch counts |
 | `robot/IS01/barcode/raw` | raw black/white duration batches (JSON) | timing strip, raw ring, A–Z candidate fits in both directions |
+| `robot/IS01/barcode/adc` | raw GP28 ADC samples, 250 Hz (JSON, hex) | darkness trace, bars found by peak detection, A–Z fits |
 | `robot/IS01/barcode` | decoded text from older firmware | legacy Restarts & link tile, Events |
 
 Reboots are counted when the robot's uptime clock jumps backwards, so only
@@ -98,6 +99,84 @@ Without markers, e.g. forward Q and backward W have identical widths; both
 are shown. Uniform/invalid timings may produce no candidate. Variable scan
 speed, noise and missed edges can still produce wrong guesses. No barcode
 result is sent back to the robot or used for navigation.
+
+## Raw ADC stream: narrow bars the thresholds miss
+
+The IR spot is wider than a narrow bar, so a narrow bar only ever reaches
+about half of full black. On a printed `*D*` the GP28 hysteresis (enter black
+at 0.55, leave at 0.50 of calibration) caught narrow bars as slivers or not at
+all, so the threshold timings above lost bars and no letter fit. The robot
+therefore also streams GP28's raw ADC values and the dashboard finds the bars:
+
+- Firmware (`app_program/subsystem3/barcode_adc.h`): pairs of 2 ms samples are
+  averaged (250 Hz) and sent in batches of 40 (160 ms). Every sample also
+  records the wheel-encoder position: left + right counts, about 0.034 mm per
+  unit.
+  - The robot queues up to 20 s of batches, so a scan made while WiFi is still
+    joining (about 16 s after boot) is sent once MQTT connects.
+  - Up to 3 packets go out per 200 ms tick until the backlog is cleared.
+  - These packets aren't limited by the 500 µs per-tick work budget: one
+    status publish alone takes 1–4 ms on the robot, so the budget used to
+    block about half of them.
+  - `ROBOT_BARCODE_ADC_STREAM=0` in `robot_config.h` turns the stream off.
+- `tools/dashboard/barcode_adc.py`: every darkness peak that rises and falls by
+  more than the noise allows is a bar, however faint. Its width is its area
+  divided by full-black contrast (blur spreads a bar but keeps its total
+  darkness); its position is the area's centroid. The bar/space durations then
+  go through the same A–Z fits as the threshold timings.
+- Decoding runs twice, on time and on distance travelled.
+  - At low duty the robot moves stop-go. On a real `*E*` it paused about 80 ms
+    on one bar and over one space. That stretched them in time and every fit
+    failed, even though each bar was classified correctly.
+  - For the distance decode, the trace is resampled onto a ~0.1 mm grid, so a
+    pause collapses to one point.
+  - In simulated stop-go scans the distance decode read all 52 letter and
+    direction cases; the time decode read 7.
+  - The time decode is kept for scans where the encoders don't follow the
+    paper: wheels lifted, or the paper moved by hand. It's also the only decode
+    when any sample in the trace lacks a valid encoder reading.
+  - The card shows each axis's last framed guess.
+
+The card draws the darkness trace with the bars found shaded and the firmware
+thresholds dashed, so you can see which peaks the thresholds miss. With no
+bars in view, the trace is drawn against the calibrated black level instead.
+
+Any sequence, stream or drop discontinuity restarts the trace. The last framed
+letter stays on the card until a new one is read, and is marked if it was read
+before a gap or a reboot.
+
+In the demo, narrow bars peak at about 53% of black and the scan moves
+stop-go. The ADC card reads every letter on distance, while the threshold card
+finds none.
+
+```json
+{"v":2,"stream":0,"seq":5000,"dropped":0,"t_us":150000,"tick_us":50,"w":210,"b":3300,
+ "p0":81234,"pv":1,"raw":"0d20d40d3…","dt":"005050…","dp":"000305…"}
+```
+
+- `raw`: 3 hex digits per averaged 12-bit sample, oldest first.
+- `dt`: 2 hex digits per sample, time since the previous sample in `tick_us`
+  units (`dt[0]` is 00). A step over 255 ticks starts a new batch.
+- `p0`: encoder position of the first sample (signed).
+- `dp`: 2 hex digits per sample, a signed byte (two's complement) giving the
+  change of position since the previous sample (`dp[0]` is 00). A step beyond
+  ±127 starts a new batch.
+- `pv`: 1 if every encoder read in the batch was valid. Version 1 packets, from
+  older firmware, have no position fields and are decoded on time only.
+- `t_us`: time of the first sample. `seq`: index of the first sample.
+- `stream` changes after an ADC failure or a sampling gap over 20 ms.
+  `dropped`: samples lost because the 20 s robot-side queue was full. The
+  oldest batches are kept and newer ones are dropped.
+- `w`/`b`: GP28 calibration, used only for polarity and the threshold overlay;
+  white and full-black references are taken from the trace itself.
+
+Limits: a bar is found only if the gap beside it lightens measurably. In
+simulation that holds while lone narrow bars reach about 0.5 of black; below
+~0.48 two neighbouring narrow bars blur into one and no method can split them.
+
+On the robot, a real `*E*` came through with every bar found (narrow bars peak
+at 0.7–0.87). It failed only because of the pauses. The distance decode is so
+far tested only in simulation.
 
 ```sh
 bash tools/test_barcode.sh

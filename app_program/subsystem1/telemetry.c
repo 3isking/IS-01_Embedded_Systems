@@ -85,6 +85,7 @@ EXPORT int telem_net_log_consume(int size)
 }
 
 #define TELEM_EVT_SLOTS 32u
+#define TELEM_BARCODE_ADC_QUEUE 125u /* raw ADC batches of 40: 20 s at 250 Hz */
 
 typedef struct {
     UW time_ms;
@@ -101,6 +102,7 @@ typedef struct {
 
 LOCAL ID mbf_telem, mbf_barcode, mbf_barcode_debug, mbf_ramp;
 LOCAL ID mbf_status_packet, mbf_event_packet, mbf_barcode_packet;
+LOCAL ID mbf_barcode_adc, mbf_barcode_adc_packet;
 LOCAL volatile int network_connected;
 /* Network owner writes; status task only reads. */
 LOCAL volatile UW publish_errors;
@@ -147,7 +149,20 @@ EXPORT ER telemetry_init(void)
     cmbf.maxmsz = TELEM_BARCODE_JSON_MAX;
     cmbf.bufsz = 4u * (TELEM_BARCODE_JSON_MAX + 4u);
     mbf_barcode_packet = tk_cre_mbf(&cmbf);
-    return mbf_barcode_packet < E_OK ? mbf_barcode_packet : E_OK;
+    if (mbf_barcode_packet < E_OK) return mbf_barcode_packet;
+    /* Raw ADC: nothing is formatted or sent until MQTT connects, which took
+     * ~16 s after boot on the robot, and a scan in that window was lost from
+     * the old 1.6 s queue. 125 batches = 20 s at 250 Hz, ~24 KB of the
+     * ~160 KB kernel memory area. The oldest batches are kept; if the queue
+     * fills, newer ones are counted as dropped. */
+    cmbf.maxmsz = sizeof(BarcodeAdcBatch);
+    cmbf.bufsz = TELEM_BARCODE_ADC_QUEUE * ((sizeof(BarcodeAdcBatch) + 3u) / 4u * 4u + 4u);
+    mbf_barcode_adc = tk_cre_mbf(&cmbf);
+    if (mbf_barcode_adc < E_OK) return mbf_barcode_adc;
+    cmbf.maxmsz = TELEM_BARCODE_ADC_JSON_MAX;
+    cmbf.bufsz = 2u * TELEM_BARCODE_ADC_PER_TICK * (TELEM_BARCODE_ADC_JSON_MAX + 4u);
+    mbf_barcode_adc_packet = tk_cre_mbf(&cmbf);
+    return mbf_barcode_adc_packet < E_OK ? mbf_barcode_adc_packet : E_OK;
 }
 
 static void ramp_report(const T_RAMP_REPORT *report)
@@ -265,6 +280,68 @@ static void prepare_barcode_json(char *buf)
     }
 }
 
+EXPORT int telem_barcode_adc(const BarcodeAdcBatch *batch)
+{
+    if (!batch->count || batch->count > BARCODE_ADC_BATCH || mbf_barcode_adc <= 0)
+        return 0;
+    return tk_snd_mbf(mbf_barcode_adc, batch, sizeof(*batch), TMO_POL) == E_OK;
+}
+
+/* Hex, not decimal lists: 3 characters per 12-bit sample, 2 per time step,
+ * 2 per position step (two's complement byte).
+ * Written by hand: one tm_sprintf for the header, none per sample. */
+static int format_barcode_adc_json(char *buf, const BarcodeAdcBatch *b)
+{
+    static const char hex[] = "0123456789abcdef";
+    int len = tm_sprintf((UB*)buf, (const UB*)
+        "{\"v\":2,\"stream\":%u,\"seq\":%u,\"dropped\":%u,\"t_us\":%u,\"tick_us\":%u,"
+        "\"w\":%u,\"b\":%u,\"p0\":%d,\"pv\":%u,\"raw\":\"",
+        (UINT)b->stream, (UINT)b->first, (UINT)b->dropped, (UINT)b->time_us,
+        (UINT)BARCODE_ADC_TICK_US, (UINT)b->white, (UINT)b->black,
+        (INT)b->pos0, (UINT)(b->pos_ok ? 1u : 0u));
+    for (unsigned i = 0; i < b->count; ++i) {
+        unsigned v = b->raw[i] & 0x0FFFu;
+        buf[len++] = hex[v >> 8];
+        buf[len++] = hex[(v >> 4) & 15u];
+        buf[len++] = hex[v & 15u];
+    }
+    for (const char *s = "\",\"dt\":\""; *s; ++s) buf[len++] = *s;
+    for (unsigned i = 0; i < b->count; ++i) {
+        buf[len++] = hex[b->dt[i] >> 4];
+        buf[len++] = hex[b->dt[i] & 15u];
+    }
+    for (const char *s = "\",\"dp\":\""; *s; ++s) buf[len++] = *s;
+    for (unsigned i = 0; i < b->count; ++i) {
+        unsigned p = (uint8_t)b->dp[i];
+        buf[len++] = hex[p >> 4];
+        buf[len++] = hex[p & 15u];
+    }
+    buf[len++] = '"';
+    buf[len++] = '}';
+    return len;
+}
+
+/* Low-priority task only. A formatted batch survives packet-queue backpressure. */
+static void prepare_barcode_adc_json(char *buf)
+{
+    /* Header <=175 bytes at every %u/%d's maximum width, two 8-byte field
+     * joins, then 7 bytes per sample. */
+    _Static_assert(175u + 16u + 7u * BARCODE_ADC_BATCH + 2u < TELEM_BARCODE_ADC_JSON_MAX,
+                   "worst-case raw ADC JSON must fit (tm_sprintf is unbounded)");
+    static BarcodeAdcBatch batch;
+    static int pending;
+    for (unsigned n = 0; n < TELEM_BARCODE_ADC_PER_TICK; ++n) {
+        if (!pending) {
+            if (mbf_barcode_adc <= 0 ||
+                tk_rcv_mbf(mbf_barcode_adc, &batch, TMO_POL) != (INT)sizeof(batch)) break;
+            pending = 1;
+        }
+        int len = format_barcode_adc_json(buf, &batch);
+        if (tk_snd_mbf(mbf_barcode_adc_packet, buf, len, TMO_POL) != E_OK) break;
+        pending = 0;
+    }
+}
+
 EXPORT void telem_barcode_debug_drain(void)
 {
     BarcodeDebug e;
@@ -360,7 +437,9 @@ EXPORT void telem_net_prepare(void)
     runtime_begin(&runtime_telem, start, 0);
     char buf[TELEM_JSON_MAX];
     _Static_assert(TELEM_BARCODE_JSON_MAX <= TELEM_JSON_MAX, "barcode scratch buffer");
+    _Static_assert(TELEM_BARCODE_ADC_JSON_MAX <= TELEM_JSON_MAX, "ADC scratch buffer");
     prepare_barcode_json(buf);
+    prepare_barcode_adc_json(buf);
     /* Discard the previous status before rebuilding; reuse one buffer to keep
      * the status task's 2 KB stack bounded. Only this task produces packets. */
     (void)tk_rcv_mbf(mbf_status_packet, buf, TMO_POL);
@@ -394,6 +473,10 @@ EXPORT int telem_net_event_json(char *buf, int max)
 EXPORT int telem_net_barcode(char *buf, int max)
 {
     return take_packet(mbf_barcode_packet, buf, max, TELEM_BARCODE_JSON_MAX);
+}
+EXPORT int telem_net_barcode_adc(char *buf, int max)
+{
+    return take_packet(mbf_barcode_adc_packet, buf, max, TELEM_BARCODE_ADC_JSON_MAX);
 }
 EXPORT void telem_net_publish_failed(void) { ++publish_errors; }
 EXPORT unsigned int telem_net_clock_us(void) { return in_w(TIMER_TIMERAWL); }

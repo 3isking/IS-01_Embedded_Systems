@@ -100,6 +100,87 @@ int main(void)
     }
     assert(telem_net_barcode(packet, sizeof(packet)) == 0);
 
+    /* Raw ADC batches: hex JSON at maximum field widths, formatted later. */
+    BarcodeAdcBatch adc = {.stream = UINT32_MAX, .first = UINT32_MAX, .dropped = UINT32_MAX,
+        .time_us = UINT32_MAX, .pos0 = INT32_MIN, .white = 65535, .black = 65535,
+        .count = BARCODE_ADC_BATCH, .pos_ok = 1};
+    for (unsigned i = 0; i < BARCODE_ADC_BATCH; ++i) {
+        adc.raw[i] = 0xFFFF; /* formatter masks to 12 bits */
+        adc.dt[i] = 255;
+        adc.dp[i] = -128;
+    }
+    adc.raw[0] = 0xABC;
+    adc.dt[0] = 0;
+    adc.dp[0] = 0;
+    adc.dp[1] = 127;
+    assert(telem_barcode_adc(&adc));
+    assert(telem_net_barcode_adc(packet, sizeof(packet)) == 0);
+    clock_ms += 200;
+    telem_net_prepare();
+    assert(telem_net_barcode_adc(packet, 1) == 0);
+    int adc_len = telem_net_barcode_adc(packet, sizeof(packet));
+    assert(adc_len > 0 && adc_len < TELEM_BARCODE_ADC_JSON_MAX && packet[adc_len] == 0);
+    assert(strstr(packet, "{\"v\":2,\"stream\":4294967295,\"seq\":4294967295,"));
+    assert(strstr(packet, "\"tick_us\":50,\"w\":65535,\"b\":65535,\"p0\":-2147483648,\"pv\":1,"
+                          "\"raw\":\"abcfff"));
+    const char *hex = strstr(packet, "\"raw\":\"") + 7;
+    assert(strchr(hex, '"') - hex == 3 * (int)BARCODE_ADC_BATCH);
+    hex = strstr(packet, "\"dt\":\"00ffff");
+    assert(hex && strchr(hex + 6, '"') - (hex + 6) == 2 * (int)BARCODE_ADC_BATCH);
+    hex = strstr(packet, "\"dp\":\"007f8080");   /* two's complement: 0, +127, -128 */
+    assert(hex && strchr(hex + 6, '"') - (hex + 6) == 2 * (int)BARCODE_ADC_BATCH);
+    assert(strcmp(packet + adc_len - 2, "\"}") == 0);
+    printf("Raw ADC JSON at maximum widths: %d of %d bytes\n", adc_len, TELEM_BARCODE_ADC_JSON_MAX);
+    assert(telem_net_barcode_adc(packet, sizeof(packet)) == 0);
+    adc.count = 0;
+    assert(!telem_barcode_adc(&adc));
+    /* While MQTT is still joining, nothing is formatted and 20 s of full
+     * batches queue up (the robot took ~16 s to connect); then refusal
+     * without waiting. */
+    _Static_assert(TELEM_BARCODE_ADC_QUEUE * BARCODE_ADC_BATCH * 4u >= 20000u,
+                   "raw ADC queue must cover a ~16 s WiFi join at 250 Hz");
+    telem_net_connected(0);
+    adc.count = BARCODE_ADC_BATCH;
+    for (unsigned i = 0; i < TELEM_BARCODE_ADC_QUEUE; ++i) {
+        adc.first = i;
+        assert(telem_barcode_adc(&adc));
+        if (i % 5 == 4) {                   /* 5 batches per second */
+            clock_ms += 200;
+            telem_net_prepare();
+        }
+    }
+    assert(!telem_barcode_adc(&adc));
+    assert(queues[mbf_barcode_adc_packet].count == 0);
+    /* Connected: oldest first, TELEM_BARCODE_ADC_PER_TICK per tick, in order. */
+    telem_net_connected(1);
+    for (unsigned i = 0; i < TELEM_BARCODE_ADC_QUEUE; ) {
+        clock_ms += 200;
+        telem_net_prepare();
+        for (unsigned j = 0; j < TELEM_BARCODE_ADC_PER_TICK && i < TELEM_BARCODE_ADC_QUEUE; ++j, ++i) {
+            assert(telem_net_barcode_adc(packet, sizeof(packet)) > 0);
+            char seq_text[32];
+            snprintf(seq_text, sizeof(seq_text), "\"seq\":%u,", i);
+            assert(strstr(packet, seq_text));
+        }
+        assert(telem_net_barcode_adc(packet, sizeof(packet)) == 0);
+    }
+    /* Short batches: exact hex, in order. */
+    adc.count = 1;
+    for (unsigned i = 0; i < TELEM_BARCODE_ADC_PER_TICK; ++i) {
+        adc.first = 1000u + i;
+        assert(telem_barcode_adc(&adc));
+    }
+    clock_ms += 200;
+    telem_net_prepare();
+    for (unsigned i = 0; i < TELEM_BARCODE_ADC_PER_TICK; ++i) {
+        assert(telem_net_barcode_adc(packet, sizeof(packet)) > 0);
+        char seq_text[32];
+        snprintf(seq_text, sizeof(seq_text), "\"seq\":%u,", 1000u + i);
+        assert(strstr(packet, seq_text) &&
+               strstr(packet, "\"raw\":\"abc\",\"dt\":\"00\",\"dp\":\"00\"}"));
+    }
+    assert(telem_net_barcode_adc(packet, sizeof(packet)) == 0);
+
     /* Disconnect does no formatting; failed state publication is retried. */
     telem_net_connected(0);
     network_fails = TRUE;

@@ -1,5 +1,6 @@
 /* One owner for the IR ADC and GP20 calibration. GP26/27 steer; GP28 captures
- * raw black/white durations. Only the dashboard interprets barcode characters.
+ * raw black/white durations and streams its raw ADC values. Only the dashboard
+ * interprets barcode characters.
  * Buffered telemetry never waits on serial or the network.
  * Register-level access avoids mixing SDK headers with kernel headers. */
 #include "line_sensors.h"
@@ -7,6 +8,8 @@
 #include "../robot_config.h"
 #include "../subsystem1/telemetry.h"
 #include "../runtime_stats.h"
+#include "barcode_adc.h"
+#include "../subsystem2/drv_encoder.h" /* read-only position for the ADC stream */
 #include "barcode_capture.h"
 #include "barcode_sensor.h"
 
@@ -27,6 +30,9 @@
 
 static uint16_t white[3], black[3];
 static BarcodeCapture barcode;
+#if ROBOT_BARCODE_ADC_STREAM
+static BarcodeAdcStream barcode_adc;
+#endif
 
 static bool ready_within_us(UW timeout)
 {
@@ -153,6 +159,9 @@ void line_sensors_task(INT stacd, void *exinf)
               ROBOT_SKIP_IR_CALIBRATION ? "preset calibration loaded" : "calibrated",
               white[0], white[1], white[2], black[0], black[1], black[2]);
     barcode = (BarcodeCapture){0};
+#if ROBOT_BARCODE_ADC_STREAM
+    barcode_adc_init(&barcode_adc, white[2], black[2]);
+#endif
     uint32_t barcode_last_flush = 0;
     bool barcode_black = false;
 #if ROBOT_BARCODE_DEBUG
@@ -193,6 +202,20 @@ void line_sensors_task(INT stacd, void *exinf)
             ? robot_line_classify(line.raw, white, black, &line.error) : ROBOT_LINE_FAULT;
         line.timestamp_ms = robot_now_ms();
         (void)robot_publish_line(&line);
+#if ROBOT_BARCODE_ADC_STREAM
+        /* Raw values need no calibration; a full handover queue drops the
+         * batch and counts it rather than delaying acquisition. The wheel
+         * position (bounded lock-free snapshot, either core) lets the
+         * dashboard measure bars in distance instead of time. */
+        EncoderReading wheels;
+        encoder_read(&wheels);
+        int32_t wheel_pos = (int32_t)((uint32_t)wheels.left_count + (uint32_t)wheels.right_count);
+        if ((adc_ok ? barcode_adc_sample(&barcode_adc, line.raw[2], sample_us, wheel_pos,
+                                         wheels.read_status == ENCODER_READ_OK)
+                    : barcode_adc_break(&barcode_adc)) &&
+            !telem_barcode_adc(&barcode_adc.ready))
+            barcode_adc_lost(&barcode_adc);
+#endif
         if (adc_ok && barcode_calibrated) {
             barcode_black = barcode_sensor_raw_is_black(line.raw[2], &barcode_thresholds,
                                                          barcode_black);

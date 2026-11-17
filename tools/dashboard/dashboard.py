@@ -24,6 +24,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from barcode import BarcodeTracker, PATTERNS
+from barcode_adc import AdcTracker, stop_go_scan
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPLAY = 400            # recent messages replayed to a browser that connects late
@@ -45,14 +46,20 @@ class Hub:
         with self.lock:
             if message["type"] == "broker":
                 self.broker = message
-            elif message.get("topic", "").endswith("/barcode/raw"):
+            elif message.get("topic", "").endswith(("/barcode/raw", "/barcode/adc")):
                 topic = message["topic"]
-                tracker = self.barcode_trackers.setdefault(topic, BarcodeTracker())
+                adc = topic.endswith("/adc")
+                tracker = self.barcode_trackers.setdefault(
+                    topic, AdcTracker() if adc else BarcodeTracker())
                 try:
                     packet = json.loads(message["payload"])
                 except (ValueError, TypeError):
                     packet = {}
-                message = dict(message, barcode=tracker.feed(packet))
+                snapshot = tracker.feed(packet)
+                if adc:     # the browser needs the analysis, not 400 bytes of hex
+                    message = dict(message, payload="", adc=snapshot)
+                else:
+                    message = dict(message, barcode=snapshot)
                 self.last_barcodes[topic] = message
             else:
                 if message.get("topic", "").endswith("/telemetry"):
@@ -195,10 +202,72 @@ def mqtt_loop(hub, args):
 
 # ----------------------------------------------------------------- demo data
 
+class DemoBarcode:
+    """A pretend GP28 crossing capital letters, blurred as on the robot (narrow
+    bars only reach ~53% of black) and moving stop-go as the robot does at low
+    duty. Each 200 ms tick gives one raw-ADC packet with encoder positions and
+    the runs the firmware's 550/500 thresholds make from the same samples, so
+    the page shows the thresholds missing bars and pauses spoiling time widths
+    while the distance decode still reads the letter."""
+
+    def __init__(self):
+        self.rng = random.Random(1)
+        self.levels, self.positions, self.letter, self.pos = [], [], 0, 0
+        self.t = self.seq = self.run_seq = 0
+        self.black, self.edge, self.runs = False, None, []
+
+    def tick(self):
+        while len(self.levels) < 50:
+            ch = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[self.letter % 26]
+            bits = PATTERNS["*"] + [0] + PATTERNS[ch] + [0] + PATTERNS["*"]
+            if self.letter % 2:
+                bits = bits[::-1]
+            self.letter += 1
+            levels, positions = stop_go_scan(bits, self.rng, quiet=800)
+            start = self.pos
+            self.levels += levels
+            self.positions += [start + p for p in positions]
+            self.pos = self.positions[-1] + 3
+        moves = [0] + [b - a for a, b in zip(self.positions[:50], self.positions[1:50])]
+        p0 = self.positions[0]
+        del self.positions[:50]
+        raws, steps, first = [], [], None
+        for level in self.levels[:50]:
+            step = 80 + self.rng.randint(-3, 3)         # 4 ms in 50 us ticks
+            self.t += step * 50
+            steps.append(0 if first is None else step)
+            first = self.t if first is None else first
+            raw = min(4095, max(0, round(210 + 3090 * (level + self.rng.gauss(0, .015)))))
+            raws.append(raw)
+            norm = (raw - 210) * 1000 // 3090
+            black = True if norm >= 550 else False if norm <= 500 else self.black
+            if black != self.black:
+                if self.edge is not None:               # first partial run discarded
+                    self.runs.append((self.black, self.t - self.edge))
+                self.edge, self.black = self.t, black
+        del self.levels[:50]
+        out = [("/barcode/adc", {"v": 2, "stream": 0, "seq": self.seq & 0xffffffff, "dropped": 0,
+                                 "t_us": first & 0xffffffff, "tick_us": 50, "w": 210, "b": 3300,
+                                 "p0": p0, "pv": 1,
+                                 "raw": "".join(f"{v:03x}" for v in raws),
+                                 "dt": "".join(f"{s:02x}" for s in steps),
+                                 "dp": "".join(f"{m & 0xff:02x}" for m in moves)})]
+        self.seq += 50
+        while self.runs:
+            batch, self.runs = self.runs[:12], self.runs[12:]
+            out.append(("/barcode/raw", {
+                "v": 1, "stream": 0, "seq": self.run_seq & 0xffffffff, "dropped": 0,
+                "t_us": self.t & 0xffffffff, "us": [us for _, us in batch],
+                "black": sum(1 << i for i, (b, _) in enumerate(batch) if b)}))
+            self.run_seq += len(batch)
+        return out
+
+
 def demo_loop(hub, base):
     """A pretend robot so the page can be checked without hardware."""
     hub.publish({"type": "broker", "state": "connected", "detail": "DEMO DATA - not the robot"})
     seq, boot, mm, glitch = 0, time.time(), 0, 0
+    barcode = DemoBarcode()
     while True:
         t = int((time.time() - boot) * 1000)
         cycle = (t // 1000) % 40
@@ -224,20 +293,8 @@ def demo_loop(hub, base):
             hub.publish(message(base + "/log", (
                 f"ODO: left={mm * 14} right={mm * 14} distance={mm} mm speed={speed} mm/s "
                 f"yaw=0 mdeg valid=1 invalid=0/0 glitch=0/{glitch}\n").encode()))
-        if seq % 50 == 0:
-            # A complete single-capital Code 39 frame, alternating scan direction.
-            ch = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[(seq // 50) % 26]
-            bits = PATTERNS["*"] + [0] + PATTERNS[ch] + [0] + PATTERNS["*"]
-            if (seq // 50) % 2:
-                bits = bits[::-1]
-            widths = [int((60000 if bit else 24000) * random.uniform(.95, 1.05))
-                      for bit in bits]
-            for offset in range(0, len(widths), 12):
-                batch = widths[offset:offset + 12]
-                raw = {"v": 1, "stream": seq // 50, "seq": offset, "dropped": 0,
-                       "t_us": (t * 1000) & 0xffffffff, "us": batch,
-                       "black": sum(1 << i for i in range(len(batch)) if (offset + i) % 2 == 0)}
-                hub.publish(message(base + "/barcode/raw", json.dumps(raw).encode()))
+        for topic, packet in barcode.tick():
+            hub.publish(message(base + topic, json.dumps(packet).encode()))
         if cycle == 20 and seq % 5 == 0:
             hub.publish(message(base + "/event", json.dumps(
                 {"t": t, "src": "ultra", "evt": "side", "v": 1}).encode()))

@@ -144,6 +144,28 @@ input, button { font: inherit; color: var(--ink); background: var(--surface);
     </details>
   </section>
 
+  <section class="card">
+    <h2>Barcode · raw GP28 ADC → dashboard bar detection (A–Z, either direction)</h2>
+    <div class="big" id="adFrame">No framed letter yet</div>
+    <div class="sub" id="adNotice">Waiting for raw ADC telemetry (robot/IS01/barcode/adc).</div>
+    <div class="sub" id="adMeta"></div>
+    <svg id="adTrace" viewBox="0 0 1000 140" preserveAspectRatio="none" role="img"
+         aria-label="GP28 darkness over time with the bars found"
+         style="width:100%;height:140px;border:1px solid var(--line);margin-top:8px"></svg>
+    <div class="sub">Darkness over the last ~16 s: bottom line white, top line full black (calibrated black
+      while no bars are in view). Shaded: bars found
+      (a peak of any height, width from its area). Dashed: the firmware's 0.55 / 0.50 thresholds;
+      peaks below the upper one are the bars the threshold timings miss.</div>
+    <svg id="adRuns" viewBox="0 0 1000 48" role="img" aria-label="Bar and space durations from the ADC trace"
+         style="width:100%;height:48px;background:#fff;border:1px solid var(--line);margin-top:8px"></svg>
+    <div class="sub">Bars and spaces found, width proportional to distance travelled (wheel encoders; time
+      without them). The robot pauses mid-bar at low duty, which stretches time but not distance. Hover for sizes.</div>
+    <div class="sub" id="adCandidates">Latest nine-run window: waiting.</div>
+    <details><summary>Detected runs (B/W, oldest first)</summary>
+      <pre id="adRaw" style="white-space:pre-wrap;max-height:180px;overflow:auto"></pre>
+    </details>
+  </section>
+
   <section class="charts">
     <div class="card chart" id="cRange"><h2>Obstacle range, last 60 s <span class="now"></span></h2></div>
     <div class="card chart" id="cSpeed"><h2>Speed, last 60 s <span class="now"></span></h2></div>
@@ -327,9 +349,36 @@ function onEvent(e, stamp) {
   addRow($("events"), text, level, stamp);
 }
 
-/* The Python dashboard fits templates; the firmware sends only durations. */
+/* The Python dashboard fits templates; the firmware sends only durations
+   (threshold timings) and raw GP28 ADC samples. */
+const NS = "http://www.w3.org/2000/svg";
+const describe = c => `${c.char} ${c.direction} (RMS error ${(c.error * 100).toFixed(1)}% of narrow)`;
+const guesses = {};
+function svgEl(name, attrs, tip) {
+  const el = document.createElementNS(NS, name);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  if (tip) { const t = document.createElementNS(NS, "title"); t.textContent = tip; el.append(t); }
+  return el;
+}
+const runText = (v, unit) => unit === "um" ? `${(v / 1000).toFixed(2)} mm` : `${v} us`;
+function drawRuns(svg, runs, unit = "us") {
+  svg.replaceChildren();
+  const recent = runs.slice(-64), total = recent.reduce((n, r) => n + r[1], 0);
+  let x = 0;
+  for (const [black, v] of recent) {
+    const width = v / total * 1000;
+    svg.append(svgEl("rect", { x, y: 0, width, height: 48, fill: black ? "#111" : "#fff" },
+      `${black ? "BLACK" : "WHITE"}: ${runText(v, unit)}`));
+    x += width;
+  }
+}
+function showGuess(source, framed) {
+  if (framed.length) guesses[source] = framed[0].char + " (" + framed[0].direction + ", " + source + ")";
+  else delete guesses[source];
+  const all = Object.values(guesses);
+  $("barcode").textContent = all.length ? "Dashboard barcode guess: " + all.join(" · ") : "No framed barcode guess";
+}
 function onBarcode(b) {
-  const describe = c => `${c.char} ${c.direction} (RMS error ${(c.error * 100).toFixed(1)}% of narrow)`;
   const framed = b.framed ? b.framed.candidates : [];
   $("bcFrame").textContent = framed.length ?
     "Last framed guess: " + framed.map(describe).join(" · ") : "No framed letter yet";
@@ -337,22 +386,49 @@ function onBarcode(b) {
   $("bcMeta").textContent = `Stream ${b.stream ?? "–"} · ${b.runs.length}/384 retained runs · next sequence ${b.next ?? "–"} · firmware runs discarded ${b.dropped ?? 0}`;
   $("bcCandidates").textContent = "Latest nine-run window: " + (b.candidates.length ?
     b.candidates.map(describe).join(" · ") : "no plausible A–Z fit (or not enough runs).");
-  const svg = $("bcRuns"), NS = "http://www.w3.org/2000/svg";
-  svg.replaceChildren();
-  const recent = b.runs.slice(-64), total = recent.reduce((n, r) => n + r[1], 0);
-  let x = 0;
-  for (const [black, us] of recent) {
-    const rect = document.createElementNS(NS, "rect"), title = document.createElementNS(NS, "title");
-    const width = us / total * 1000;
-    rect.setAttribute("x", x); rect.setAttribute("y", 0);
-    rect.setAttribute("width", width); rect.setAttribute("height", 48);
-    rect.setAttribute("fill", black ? "#111" : "#fff");
-    title.textContent = `${black ? "BLACK" : "WHITE"}: ${us} us`;
-    rect.append(title); svg.append(rect); x += width;
-  }
+  drawRuns($("bcRuns"), b.runs);
   $("bcRaw").textContent = b.runs.map(([black, us]) => `${black ? "B" : "W"}:${us}`).join("  ");
-  if (framed.length) $("barcode").textContent = "Dashboard barcode guess: " + framed[0].char + " (" + framed[0].direction + ")";
-  else $("barcode").textContent = "No framed barcode guess";
+  showGuess("thresholds", framed);
+}
+function drawTrace(a) {
+  const svg = $("adTrace"), W = 1000, H = 140, span = a.span_ms || 1;
+  const x = t => t / span * W, y = v => 6 + (H - 12) * (1.15 - Math.min(Math.max(v, -0.1), 1.15)) / 1.25;
+  svg.replaceChildren();
+  for (const [start, end, peak] of a.bars)
+    svg.append(svgEl("rect", { x: x(start), y: y(1), width: Math.max(x(end) - x(start), 1), height: y(0) - y(1),
+      fill: "var(--series)", "fill-opacity": 0.18 },
+      `bar ${Math.round(end - start)} ms (from area), peak ${Math.round(peak * 100)}% of black`));
+  for (const v of [0, 1])
+    svg.append(svgEl("line", { x1: 0, x2: W, y1: y(v), y2: y(v), stroke: "var(--line)",
+      "vector-effect": "non-scaling-stroke" }));
+  for (const v of a.thresholds)
+    svg.append(svgEl("line", { x1: 0, x2: W, y1: y(v), y2: y(v), stroke: "var(--critical)",
+      "stroke-dasharray": "6 4", "vector-effect": "non-scaling-stroke" }));
+  if (a.plot.length)
+    svg.append(svgEl("path", { d: a.plot.map(([t, v], i) => (i ? "L" : "M") + x(t).toFixed(1) + " " + y(v).toFixed(1)).join(""),
+      fill: "none", stroke: "var(--ink)", "stroke-width": 1.5, "vector-effect": "non-scaling-stroke" }));
+}
+const AXIS = { distance: "measured on distance (wheel encoders)", time: "measured on time" };
+function onAdc(a) {
+  const framed = a.framed ? a.framed.candidates : [], axes = a.framed_axes || {};
+  const lines = ["distance", "time"].filter(k => axes[k]).map(k => {
+    const f = axes[k];
+    return f.candidates.map(describe).join(" · ") + `, ${AXIS[k]} · ${f.ago_s} s ago` +
+      (f.before_gap ? " (before a capture gap or reboot)" : "");
+  });
+  $("adFrame").textContent = lines.length ? "Last framed guess: " + lines.join("  |  ") : "No framed letter yet";
+  $("adNotice").textContent = a.notice + " Fits are not probabilities; no robot action is taken.";
+  $("adMeta").textContent = `Stream ${a.stream ?? "–"} · ${a.samples} samples over ${(a.span_ms / 1000).toFixed(1)} s` +
+    (a.rate_hz ? ` (${a.rate_hz} Hz)` : "") + ` · ${a.bars.length} bars found · samples lost on the robot ${a.dropped ?? 0}` +
+    (a.axis === "distance" ? ` · decoding on distance too (robot moved ${a.moved_mm} mm)`
+                           : " · decoding on time only (no encoder positions)");
+  $("adCandidates").textContent = `Latest nine-run window (${a.axis}): ` + (a.candidates.length ?
+    a.candidates.map(describe).join(" · ") : "no plausible A–Z fit (or not enough bars).");
+  drawTrace(a);
+  drawRuns($("adRuns"), a.runs, a.unit);
+  $("adRaw").textContent = (a.unit === "um" ? "Distance in µm of travel. " : "Time in µs. ") +
+    a.runs.map(([black, v]) => `${black ? "B" : "W"}:${v}`).join("  ");
+  showGuess("ADC", framed);
 }
 
 /* ---- charts: one measure each, own axis, crosshair + tooltip ---- */
@@ -436,6 +512,7 @@ function connect() {
       else if (m.topic.endsWith("/event")) onEvent(JSON.parse(m.payload), stamp);
       else if (m.topic.endsWith("/log")) onLog(m.payload, stamp);
       else if (m.topic.endsWith("/barcode/raw") && m.barcode) onBarcode(m.barcode);
+      else if (m.topic.endsWith("/barcode/adc") && m.adc) onAdc(m.adc);
       else if (m.topic.endsWith("/barcode")) {
         $("barcode").innerHTML = "Last barcode <b></b>";
         $("barcode").lastElementChild.textContent = m.payload;

@@ -11,6 +11,13 @@ Run `bash tools/test_barcode.sh` and `python3 tools/dashboard/dashboard.py`.
 `code39.h` is retained only as the legacy decoder/reference and for its tests;
 it is no longer called by live acquisition.
 
+The same task also streams GP28's raw ADC values (averaged to 250 Hz) on
+`robot/IS01/barcode/adc`, because the thresholds miss narrow bars that only
+reach about half of full black. The dashboard finds bars as darkness peaks and
+measures them by area. Each sample also carries the wheel-encoder position, so
+bars are measured in distance as well as time: at low duty the robot pauses
+mid-bar, which stretches widths in time. See [raw ADC stream](../tools/dashboard/README.md#raw-adc-stream-narrow-bars-the-thresholds-miss).
+
 **Historical notes below describe earlier decoder/debug builds, not the
 current telemetry format.** In particular, the old serial width labels and
 `BARCODE: Code39 TEXT` reports are no longer emitted by live acquisition.
