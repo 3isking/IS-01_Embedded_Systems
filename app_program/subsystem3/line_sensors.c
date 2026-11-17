@@ -1,14 +1,13 @@
-/* One owner for the IR ADC and GP20 calibration. GP26/27 steer; GP28 decodes
- * forward basic Code 39 at the configured sample period. No navigation actions
- * are inferred from barcode text. Buffered diagnostics never wait on serial.
+/* One owner for the IR ADC and GP20 calibration. GP26/27 steer; GP28 captures
+ * raw black/white durations. Only the dashboard interprets barcode characters.
+ * Buffered telemetry never waits on serial or the network.
  * Register-level access avoids mixing SDK headers with kernel headers. */
 #include "line_sensors.h"
 #include "../robot_state.h"
 #include "../robot_config.h"
 #include "../subsystem1/telemetry.h"
-#include "../subsystem1/diagnostics.h"
 #include "../runtime_stats.h"
-#include "code39.h"
+#include "barcode_capture.h"
 #include "barcode_sensor.h"
 
 #define ADC_BASE_ADDR   0x4004C000u
@@ -27,7 +26,7 @@
 #define ATOMIC_CLR      0x3000u
 
 static uint16_t white[3], black[3];
-static Code39 barcode;
+static BarcodeCapture barcode;
 
 static bool ready_within_us(UW timeout)
 {
@@ -121,25 +120,6 @@ static bool calibrate_surface(uint16_t average[3], const char *surface)
 }
 #endif
 
-#if ROBOT_BARCODE_DEBUG
-static void publish_barcode_debug(BarcodeDebug *debug, const Code39 *decoder,
-                                  BarcodeDebugKind kind)
-{
-    debug->kind = kind;
-    debug->narrow_us = decoder->narrow;
-    debug->wide_us = decoder->wide;
-    debug->bias_us = decoder->bias_us;
-    debug->active = decoder->active;
-    debug->count = decoder->count;
-    debug->length = decoder->length;
-    debug->event = decoder->event;
-    debug->character = decoder->character;
-    for (unsigned i = 0; i < decoder->length; ++i) debug->text[i] = decoder->text[i];
-    debug->text[decoder->length] = 0;
-    telem_barcode_debug(debug);
-}
-#endif
-
 ER line_sensors_prepare(void) { return E_OK; }
 
 void line_sensors_task(INT stacd, void *exinf)
@@ -172,7 +152,8 @@ void line_sensors_task(INT stacd, void *exinf)
     tm_printf((UB*)"LINE: %s. WHITE=%u/%u/%u BLACK=%u/%u/%u. Place black line BETWEEN GP26/GP27; both sensors on white.\n",
               ROBOT_SKIP_IR_CALIBRATION ? "preset calibration loaded" : "calibrated",
               white[0], white[1], white[2], black[0], black[1], black[2]);
-    code39_reset(&barcode);
+    barcode = (BarcodeCapture){0};
+    uint32_t barcode_last_flush = 0;
     bool barcode_black = false;
 #if ROBOT_BARCODE_DEBUG
     BarcodeDebug debug = {.white = white[2], .black = black[2], .min_raw = 4095};
@@ -184,7 +165,7 @@ void line_sensors_task(INT stacd, void *exinf)
                               (contrast >= 200 || contrast <= -200);
     BarcodeThresholds barcode_thresholds = barcode_sensor_thresholds(white[2], black[2]);
     if (!barcode_calibrated)
-        tm_printf((UB*)"BARCODE: GP28 calibration invalid; decoding disabled\n");
+        tm_printf((UB*)"BARCODE: GP28 calibration invalid; timing capture disabled\n");
     for (;;) {
         UW work_start = in_w(TIMER_TIMERAWL);
         runtime_begin(&runtime_line, work_start, ROBOT_LINE_PERIOD_MS * 1000u);
@@ -220,40 +201,32 @@ void line_sensors_task(INT stacd, void *exinf)
             int level = ((int)line.raw[2] - white[2]) * 1000 / contrast;
             debug.level = level;
             debug.black_now = barcode_black;
-            /* Both transitions are useful even before framing finds '*'. */
-            if (barcode.initialized && barcode.black != barcode_black) {
-                debug.width_us = sample_us - barcode.changed;
+            if (barcode.initialized && barcode.black != barcode_black)
                 debug.edges++;
-                publish_barcode_debug(&debug, &barcode, BARCODE_DEBUG_EDGE);
-            }
 #endif
-            if (code39_sample(&barcode, barcode_black, sample_us)) {
-                /* Results have their own priority queue, independent of
-                 * optional per-edge barcode debug traffic. */
-                telem_log(TELEM_SRC_BARCODE, TELEM_EVT_BARCODE, (H)barcode.length);
-                telem_barcode(barcode.text);
-                RobotDiagnostic result = {.kind = DIAG_BARCODE};
-                _Static_assert(CODE39_MAX_TEXT + 1 <= sizeof(result.data.text),
-                               "Barcode diagnostic text too small");
-                for (unsigned i = 0; i <= barcode.length; ++i)
-                    result.data.text[i] = barcode.text[i];
-                diagnostic_send(&result);
-            }
-#if ROBOT_BARCODE_DEBUG
-            if (barcode.event != CODE39_NONE)
-                publish_barcode_debug(&debug, &barcode, BARCODE_DEBUG_DECODER);
-#endif
+            barcode_capture_sample(&barcode, barcode_black, sample_us);
         } else {
-            code39_reset(&barcode);
+            barcode_capture_break(&barcode);
 #if ROBOT_BARCODE_DEBUG
             debug.level = 0;
 #endif
+        }
+        /* Bounded, nonblocking hand-over. Keep unaccepted timings in the ring;
+         * overflow is explicit in sequence numbers and the dropped counter. */
+        if (barcode.count >= BARCODE_BATCH_RUNS ||
+            sample_us - barcode_last_flush >= BARCODE_FLUSH_US) {
+            BarcodeRunBatch batch;
+            if (barcode_capture_peek(&barcode, &batch) && telem_barcode_runs(&batch)) {
+                barcode_capture_consume(&barcode, batch.count);
+                barcode_last_flush = sample_us;
+            }
         }
 #if ROBOT_BARCODE_DEBUG
         /* Independent of NAV and transitions: raw values always stay visible. */
         if (debug_first || sample_us - debug_last_status >= ROBOT_BARCODE_STATUS_MS * 1000u) {
             if (debug.samples == debug.adc_errors) debug.min_raw = 0;
-            publish_barcode_debug(&debug, &barcode, BARCODE_DEBUG_STATUS);
+            debug.kind = BARCODE_DEBUG_STATUS;
+            telem_barcode_debug(&debug);
             debug_first = false;
             debug_last_status = sample_us;
             debug.samples = debug.adc_errors = 0;

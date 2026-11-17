@@ -2,6 +2,7 @@
 #define TELEMETRY_H
 #include "../app.h"
 #include "../subsystem3/barcode_debug.h"
+#include "../subsystem3/barcode_capture.h"
 
 /* Task context only; never blocks. Status comes from RobotState snapshots.
  * Events are bounded; overflow increments a visible dropped counter. */
@@ -14,7 +15,8 @@ enum { TELEM_EVT_OBSTACLE = 1, TELEM_EVT_CLEAR, TELEM_EVT_STALL,
 
 IMPORT ER telemetry_init(void);
 IMPORT void telem_log(UB src, UB evt, H value);
-IMPORT void telem_barcode(const char *text); /* decoded text; independent of debug */
+/* Return 1 only after copying the batch; caller retains it on backpressure. */
+IMPORT int telem_barcode_runs(const BarcodeRunBatch *batch);
 IMPORT void telem_barcode_debug(const BarcodeDebug *record);
 IMPORT void telem_barcode_debug_drain(void); /* low-priority task only */
 /* Ramp results and low-rate health notices have a dedicated bounded queue,

@@ -23,6 +23,8 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from barcode import BarcodeTracker, PATTERNS
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPLAY = 400            # recent messages replayed to a browser that connects late
 
@@ -35,12 +37,23 @@ class Hub:
         self.clients = []
         self.recent = []
         self.last_status = None     # latest telemetry packet, always replayed
+        self.barcode_trackers = {}
+        self.last_barcodes = {}
         self.broker = {"type": "broker", "state": "connecting", "detail": ""}
 
     def publish(self, message):
         with self.lock:
             if message["type"] == "broker":
                 self.broker = message
+            elif message.get("topic", "").endswith("/barcode/raw"):
+                topic = message["topic"]
+                tracker = self.barcode_trackers.setdefault(topic, BarcodeTracker())
+                try:
+                    packet = json.loads(message["payload"])
+                except (ValueError, TypeError):
+                    packet = {}
+                message = dict(message, barcode=tracker.feed(packet))
+                self.last_barcodes[topic] = message
             else:
                 if message.get("topic", "").endswith("/telemetry"):
                     self.last_status = message
@@ -61,6 +74,8 @@ class Hub:
                 q.put(dict(m, replay=True))
             if self.last_status:
                 q.put(dict(self.last_status, replay=True))
+            for m in self.last_barcodes.values():
+                q.put(dict(m, replay=True))
             self.clients.append(q)
         return q
 
@@ -209,6 +224,20 @@ def demo_loop(hub, base):
             hub.publish(message(base + "/log", (
                 f"ODO: left={mm * 14} right={mm * 14} distance={mm} mm speed={speed} mm/s "
                 f"yaw=0 mdeg valid=1 invalid=0/0 glitch=0/{glitch}\n").encode()))
+        if seq % 50 == 0:
+            # A complete single-capital Code 39 frame, alternating scan direction.
+            ch = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[(seq // 50) % 26]
+            bits = PATTERNS["*"] + [0] + PATTERNS[ch] + [0] + PATTERNS["*"]
+            if (seq // 50) % 2:
+                bits = bits[::-1]
+            widths = [int((60000 if bit else 24000) * random.uniform(.95, 1.05))
+                      for bit in bits]
+            for offset in range(0, len(widths), 12):
+                batch = widths[offset:offset + 12]
+                raw = {"v": 1, "stream": seq // 50, "seq": offset, "dropped": 0,
+                       "t_us": (t * 1000) & 0xffffffff, "us": batch,
+                       "black": sum(1 << i for i in range(len(batch)) if (offset + i) % 2 == 0)}
+                hub.publish(message(base + "/barcode/raw", json.dumps(raw).encode()))
         if cycle == 20 and seq % 5 == 0:
             hub.publish(message(base + "/event", json.dumps(
                 {"t": t, "src": "ultra", "evt": "side", "v": 1}).encode()))

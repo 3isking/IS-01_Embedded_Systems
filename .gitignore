@@ -36,5 +36,12 @@ config/wifi_secrets.h
 *.avi
 *.mkv
 
+# Generated graphify knowledge graph
+/graphify-out/
+
+# Python dashboard/test caches
+__pycache__/
+*.pyc
+
 # macOS
 .DS_Store

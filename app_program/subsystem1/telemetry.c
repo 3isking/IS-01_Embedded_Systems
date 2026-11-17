@@ -100,7 +100,7 @@ typedef struct {
 } T_RAMP_REPORT;
 
 LOCAL ID mbf_telem, mbf_barcode, mbf_barcode_debug, mbf_ramp;
-LOCAL ID mbf_status_packet, mbf_event_packet;
+LOCAL ID mbf_status_packet, mbf_event_packet, mbf_barcode_packet;
 LOCAL volatile int network_connected;
 /* Network owner writes; status task only reads. */
 LOCAL volatile UW publish_errors;
@@ -124,8 +124,8 @@ EXPORT ER telemetry_init(void)
     cmbf.maxmsz = sizeof(T_TELEM_EVT);
     mbf_telem = tk_cre_mbf(&cmbf);
     if (mbf_telem < E_OK) return mbf_telem;
-    cmbf.bufsz = 4u * (((CODE39_MAX_TEXT + 1u + 3u) / 4u) * 4u + 4u);
-    cmbf.maxmsz = CODE39_MAX_TEXT + 1u;
+    cmbf.bufsz = 16u * ((sizeof(BarcodeRunBatch) + 3u) / 4u * 4u + 4u);
+    cmbf.maxmsz = sizeof(BarcodeRunBatch);
     mbf_barcode = tk_cre_mbf(&cmbf);
     if (mbf_barcode < E_OK) return mbf_barcode;
     cmbf.maxmsz = sizeof(BarcodeDebug);
@@ -143,7 +143,11 @@ EXPORT ER telemetry_init(void)
     cmbf.maxmsz = TELEM_EVENT_JSON_MAX;
     cmbf.bufsz = 8u * (TELEM_EVENT_JSON_MAX + 4u);
     mbf_event_packet = tk_cre_mbf(&cmbf);
-    return mbf_event_packet < E_OK ? mbf_event_packet : E_OK;
+    if (mbf_event_packet < E_OK) return mbf_event_packet;
+    cmbf.maxmsz = TELEM_BARCODE_JSON_MAX;
+    cmbf.bufsz = 4u * (TELEM_BARCODE_JSON_MAX + 4u);
+    mbf_barcode_packet = tk_cre_mbf(&cmbf);
+    return mbf_barcode_packet < E_OK ? mbf_barcode_packet : E_OK;
 }
 
 static void ramp_report(const T_RAMP_REPORT *report)
@@ -224,22 +228,41 @@ EXPORT void telem_barcode_debug(const BarcodeDebug *record)
         barcode_debug_dropped++;
 }
 
-EXPORT void telem_barcode(const char *text)
+EXPORT int telem_barcode_runs(const BarcodeRunBatch *batch)
 {
-    unsigned len = 0;
-    while (len < CODE39_MAX_TEXT && text[len]) ++len;
-    if (len && (mbf_barcode <= 0 ||
-        tk_snd_mbf(mbf_barcode, text, (INT)len, TMO_POL) != E_OK))
-        drop_event();
+    if (!batch->count || batch->count > BARCODE_BATCH_RUNS || mbf_barcode <= 0)
+        return 0;
+    return tk_snd_mbf(mbf_barcode, batch, sizeof(*batch), TMO_POL) == E_OK;
 }
 
-EXPORT int telem_net_barcode(char *buf, int max)
+/* Low-priority task only. A pending formatted batch survives packet-queue
+ * backpressure. No raw timings are silently discarded by the formatter. */
+static void prepare_barcode_json(char *buf)
 {
-    if (mbf_barcode <= 0 || max < CODE39_MAX_TEXT + 1) return 0;
-    int len = tk_rcv_mbf(mbf_barcode, buf, TMO_POL);
-    if (len <= 0) return 0;
-    buf[len] = 0;
-    return len;
+    _Static_assert(160u + 11u * BARCODE_BATCH_RUNS + 3u <= TELEM_BARCODE_JSON_MAX,
+                   "worst-case raw timing JSON must fit (tm_sprintf is unbounded)");
+    static BarcodeRunBatch batch;
+    static int pending;
+    for (unsigned n = 0; n < 4; ++n) {
+        if (!pending) {
+            if (mbf_barcode <= 0 ||
+                tk_rcv_mbf(mbf_barcode, &batch, TMO_POL) != (INT)sizeof(batch)) break;
+            pending = 1;
+        }
+        /* Worst case: <160 header bytes + 12 * 11 durations + delimiters.
+         * Integers only, fitting TELEM_BARCODE_JSON_MAX even at UINT32_MAX. */
+        int len = tm_sprintf((UB*)buf, (const UB*)
+            "{\"v\":1,\"stream\":%u,\"seq\":%u,\"dropped\":%u,\"t_us\":%u,\"black\":%u,\"us\":[",
+            (UINT)batch.stream, (UINT)batch.first, (UINT)batch.dropped,
+            (UINT)batch.time_us, (UINT)batch.black_bits);
+        for (unsigned i = 0; i < batch.count; ++i)
+            len += tm_sprintf((UB*)buf + len, (const UB*)"%s%u",
+                              i ? "," : "", (UINT)batch.width_us[i]);
+        buf[len++] = ']';
+        buf[len++] = '}';
+        if (tk_snd_mbf(mbf_barcode_packet, buf, len, TMO_POL) != E_OK) break;
+        pending = 0;
+    }
 }
 
 EXPORT void telem_barcode_debug_drain(void)
@@ -249,38 +272,11 @@ EXPORT void telem_barcode_debug_drain(void)
     /* Bound console work; drop debug records rather than block acquisition. */
     for (unsigned n = 0; n < 8 && mbf_barcode_debug > 0; ++n) {
         if (tk_rcv_mbf(mbf_barcode_debug, &e, TMO_POL) != (INT)sizeof(e)) break;
-        if (e.kind == BARCODE_DEBUG_STATUS) {
-            // tm_printf((UB*)"BC: t=%u ms GP28 raw=%u min/max=%u/%u level=%d/1000 %s adc=%s decode=%s edges=%u samples=%u adc_err=%u gap_max=%u us\n",
-            //           (UINT)(e.time_us / 1000u), (UINT)e.raw, (UINT)e.min_raw,
-            //           (UINT)e.max_raw, (INT)e.level, e.black_now ? "BLACK" : "WHITE",
-            //           e.adc_ok ? "OK" : "FAIL", e.enabled ? "ON" : "OFF",
-            //           (UINT)e.edges, (UINT)e.samples, (UINT)e.adc_errors, (UINT)e.max_gap_us);
-            // tm_printf((UB*)"BC: cal white=%u black=%u switch_black~%d switch_white~%d levels=%u/%u active=%u runs=%u/9 chars=%u narrow=%u us bias=%d us\n",
-            //           (UINT)e.white, (UINT)e.black,
-            //           (INT)e.white + ((INT)e.black - e.white) * ROBOT_BARCODE_BLACK_LEVEL / 1000,
-            //           (INT)e.white + ((INT)e.black - e.white) * ROBOT_BARCODE_WHITE_LEVEL / 1000,
-            //           (UINT)ROBOT_BARCODE_BLACK_LEVEL, (UINT)ROBOT_BARCODE_WHITE_LEVEL,
-            //           (UINT)e.active, (UINT)e.count, (UINT)e.length, (UINT)e.narrow_us,
-            //           (INT)e.bias_us);
-        } else if (e.kind == BARCODE_DEBUG_EDGE) {
-            int64_t adjusted = code39_adjust_width(e.width_us, !e.black_now, e.bias_us);
-            char classification = adjusted > 0 && adjusted <= UINT32_MAX
-                ? code39_width_class((uint32_t)adjusted, e.narrow_us) : '?';
-            const char *width = classification == 'S' ? "SHORT" :
-                                classification == 'L' ? "LONG" :
-                                classification == '!' ? "TOO_FAST" : "UNKNOWN";
-            tm_printf((UB*)"BC: t=%u ms %s->%s raw=%u level=%d ended_%s=%u us %s narrow=%u wide=%u bias=%d us\n",
-                      (UINT)(e.time_us / 1000u), e.black_now ? "WHITE" : "BLACK",
-                      e.black_now ? "BLACK" : "WHITE", (UINT)e.raw, (INT)e.level,
-                      e.black_now ? "space" : "bar", (UINT)e.width_us, width,
-                      (UINT)e.narrow_us, (UINT)e.wide_us, (INT)e.bias_us);
-        } else {
-            // tm_printf((UB*)"BC: t=%u ms %s char=%c active=%u runs=%u/9 chars=%u narrow=%u us bias=%d us text=[%s]\n",
-            //           (UINT)(e.time_us / 1000u), code39_event_name((Code39Event)e.event),
-            //           e.character ? e.character : '?', (UINT)e.active, (UINT)e.count,
-            //           (UINT)e.length, (UINT)e.narrow_us, (INT)e.bias_us, e.text);
-            /* Completed text is independently queued as a priority result;
-             * debug queue overflow must not lose or duplicate that report. */
+        /* Status records remain quiet; timings have their own MQTT queue. */
+        if (e.kind == BARCODE_DEBUG_EDGE) {
+            tm_printf((UB*)"BC: t=%u ms ended_%s=%u us\n",
+                      (UINT)(e.time_us / 1000u), e.black_now ? "white" : "black",
+                      (UINT)e.width_us);
         }
     }
     UW drops = barcode_debug_dropped;
@@ -363,6 +359,8 @@ EXPORT void telem_net_prepare(void)
     UW start = in_w(TIMER_TIMERAWL);
     runtime_begin(&runtime_telem, start, 0);
     char buf[TELEM_JSON_MAX];
+    _Static_assert(TELEM_BARCODE_JSON_MAX <= TELEM_JSON_MAX, "barcode scratch buffer");
+    prepare_barcode_json(buf);
     /* Discard the previous status before rebuilding; reuse one buffer to keep
      * the status task's 2 KB stack bounded. Only this task produces packets. */
     (void)tk_rcv_mbf(mbf_status_packet, buf, TMO_POL);
@@ -392,6 +390,10 @@ EXPORT int telem_net_status_json(char *buf, int max)
 EXPORT int telem_net_event_json(char *buf, int max)
 {
     return take_packet(mbf_event_packet, buf, max, TELEM_EVENT_JSON_MAX);
+}
+EXPORT int telem_net_barcode(char *buf, int max)
+{
+    return take_packet(mbf_barcode_packet, buf, max, TELEM_BARCODE_JSON_MAX);
 }
 EXPORT void telem_net_publish_failed(void) { ++publish_errors; }
 EXPORT unsigned int telem_net_clock_us(void) { return in_w(TIMER_TIMERAWL); }

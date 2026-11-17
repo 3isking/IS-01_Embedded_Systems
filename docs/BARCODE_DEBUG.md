@@ -1,4 +1,20 @@
-# Barcode serial debugging (top-level project)
+# Barcode capture (top-level project)
+
+## Current path: raw timings, dashboard-side decoding
+
+The live `line_sensors.c` path now captures completed black/white durations in
+`barcode_capture.h`, with no on-robot SHORT/LONG or character guesses. Bounded
+telemetry batches are published to `robot/IS01/barcode/raw`. The dashboard
+reconstructs the ring and ranks A–Z templates forward/backward, optionally
+using `*LETTER*` markers. See [dashboard setup and timing schema](../tools/dashboard/README.md#raw-barcode-capture-and-guessing).
+Run `bash tools/test_barcode.sh` and `python3 tools/dashboard/dashboard.py`.
+`code39.h` is retained only as the legacy decoder/reference and for its tests;
+it is no longer called by live acquisition.
+
+**Historical notes below describe earlier decoder/debug builds, not the
+current telemetry format.** In particular, the old serial width labels and
+`BARCODE: Code39 TEXT` reports are no longer emitted by live acquisition.
+The current default build warns `S5_BENCH=1`: verify pins before flashing.
 
 The active implementation is in top-level `app_program/`, not the separate
 `embproject/` copy. Run from the repository root:

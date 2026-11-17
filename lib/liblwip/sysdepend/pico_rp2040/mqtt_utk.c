@@ -42,7 +42,7 @@
 #define TOPIC_TELEM             "robot/IS01/telemetry"
 #define TOPIC_EVENT             "robot/IS01/event"
 #define TOPIC_LOG               "robot/IS01/log"
-#define TOPIC_BARCODE           "robot/IS01/barcode"
+#define TOPIC_BARCODE           "robot/IS01/barcode/raw"
 #define MQTT_UTK_LOG_MAX        2 /* bounded work; status/events go first */
 
 static mqtt_client_t	*client;
@@ -90,7 +90,7 @@ static void telem_timeout(void *arg)
 	char buf[TELEM_JSON_MAX];
 	static char pending_event[TELEM_EVENT_JSON_MAX];
 	static int pending_len;
-	static char barcode_pending[33];
+	static char barcode_pending[TELEM_BARCODE_JSON_MAX];
 	static int barcode_length, log_pending_consume;
 	unsigned int start = telem_net_clock_us(), bytes = 0;
 	int len;
@@ -106,6 +106,22 @@ static void telem_timeout(void *arg)
 			}
 			bytes += (unsigned int)len;
 		}
+		/* Raw timings before events/logs, within the same byte/work budget.
+		 * Keep a rejected packet unchanged for the next tick. */
+		if (telem_net_clock_us() - start < MQTT_UTK_TELEM_WORK_US) {
+			if (!barcode_length)
+				barcode_length = telem_net_barcode(barcode_pending, sizeof(barcode_pending));
+			if (barcode_length > 0 &&
+			    bytes + (unsigned int)barcode_length <= MQTT_UTK_TELEM_BYTES) {
+				if (mqtt_publish(client, TOPIC_BARCODE, barcode_pending, (u16_t)barcode_length,
+				                0, 0, publish_done_cb, NULL) != ERR_OK) {
+					telem_net_publish_failed();
+					goto finished;
+				}
+				bytes += (unsigned int)barcode_length;
+				barcode_length = 0;
+			}
+		}
 		for (int n = 0; n < MQTT_UTK_TELEM_EVT_MAX; ++n) {
 			if (telem_net_clock_us() - start >= MQTT_UTK_TELEM_WORK_US) break;
 			if (!pending_len)
@@ -120,13 +136,6 @@ static void telem_timeout(void *arg)
 			bytes += (unsigned int)pending_len;
 			pending_len = 0;
 		}
-		/* At most one decoded barcode per tick, before diagnostic logs. */
-		if(!barcode_length)
-			barcode_length = telem_net_barcode(barcode_pending, sizeof(barcode_pending));
-		if(barcode_length > 0 &&
-		   mqtt_publish(client, TOPIC_BARCODE, barcode_pending, (u16_t)barcode_length,
-				0, 0, publish_done_cb, NULL) == ERR_OK)
-			barcode_length = 0;
 		/* Best-effort serial mirror. On output-ring backpressure retain the
 		 * chunk for next tick. No completion callback that prints errors:
 		 * logging a log-publish failure would feed the console back to itself. */

@@ -130,6 +130,20 @@ input, button { font: inherit; color: var(--ink); background: var(--surface);
       <div class="sub" id="lost"></div><div class="sub" id="barcode"></div></div>
   </section>
 
+  <section class="card">
+    <h2>Barcode · raw timings → dashboard guesses (A–Z, either direction)</h2>
+    <div class="big" id="bcFrame">No framed letter yet</div>
+    <div class="sub" id="bcNotice">Waiting for raw timing telemetry.</div>
+    <div class="sub" id="bcMeta"></div>
+    <svg id="bcRuns" viewBox="0 0 1000 48" role="img" aria-label="Completed black and white run durations"
+         style="width:100%;height:48px;background:#fff;border:1px solid var(--line);margin-top:8px"></svg>
+    <div class="sub">Last 64 completed runs, width proportional to time. Hover for microseconds.</div>
+    <div class="sub" id="bcCandidates">Latest nine-run window: waiting.</div>
+    <details><summary>Raw ring (B/W: microseconds, oldest first)</summary>
+      <pre id="bcRaw" style="white-space:pre-wrap;max-height:180px;overflow:auto"></pre>
+    </details>
+  </section>
+
   <section class="charts">
     <div class="card chart" id="cRange"><h2>Obstacle range, last 60 s <span class="now"></span></h2></div>
     <div class="card chart" id="cSpeed"><h2>Speed, last 60 s <span class="now"></span></h2></div>
@@ -313,6 +327,34 @@ function onEvent(e, stamp) {
   addRow($("events"), text, level, stamp);
 }
 
+/* The Python dashboard fits templates; the firmware sends only durations. */
+function onBarcode(b) {
+  const describe = c => `${c.char} ${c.direction} (RMS error ${(c.error * 100).toFixed(1)}% of narrow)`;
+  const framed = b.framed ? b.framed.candidates : [];
+  $("bcFrame").textContent = framed.length ?
+    "Last framed guess: " + framed.map(describe).join(" · ") : "No framed letter yet";
+  $("bcNotice").textContent = b.notice + " Fits are not probabilities; no robot action is taken.";
+  $("bcMeta").textContent = `Stream ${b.stream ?? "–"} · ${b.runs.length}/384 retained runs · next sequence ${b.next ?? "–"} · firmware runs discarded ${b.dropped ?? 0}`;
+  $("bcCandidates").textContent = "Latest nine-run window: " + (b.candidates.length ?
+    b.candidates.map(describe).join(" · ") : "no plausible A–Z fit (or not enough runs).");
+  const svg = $("bcRuns"), NS = "http://www.w3.org/2000/svg";
+  svg.replaceChildren();
+  const recent = b.runs.slice(-64), total = recent.reduce((n, r) => n + r[1], 0);
+  let x = 0;
+  for (const [black, us] of recent) {
+    const rect = document.createElementNS(NS, "rect"), title = document.createElementNS(NS, "title");
+    const width = us / total * 1000;
+    rect.setAttribute("x", x); rect.setAttribute("y", 0);
+    rect.setAttribute("width", width); rect.setAttribute("height", 48);
+    rect.setAttribute("fill", black ? "#111" : "#fff");
+    title.textContent = `${black ? "BLACK" : "WHITE"}: ${us} us`;
+    rect.append(title); svg.append(rect); x += width;
+  }
+  $("bcRaw").textContent = b.runs.map(([black, us]) => `${black ? "B" : "W"}:${us}`).join("  ");
+  if (framed.length) $("barcode").textContent = "Dashboard barcode guess: " + framed[0].char + " (" + framed[0].direction + ")";
+  else $("barcode").textContent = "No framed barcode guess";
+}
+
 /* ---- charts: one measure each, own axis, crosshair + tooltip ---- */
 function makeChart(id, data, unit, fixed) {
   const host = $(id), NS = "http://www.w3.org/2000/svg", H = 130, L = 34, R = 6, T = 6, B = 16;
@@ -393,6 +435,7 @@ function connect() {
       if (m.topic.endsWith("/telemetry")) onStatus(JSON.parse(m.payload), !m.replay);
       else if (m.topic.endsWith("/event")) onEvent(JSON.parse(m.payload), stamp);
       else if (m.topic.endsWith("/log")) onLog(m.payload, stamp);
+      else if (m.topic.endsWith("/barcode/raw") && m.barcode) onBarcode(m.barcode);
       else if (m.topic.endsWith("/barcode")) {
         $("barcode").innerHTML = "Last barcode <b></b>";
         $("barcode").lastElementChild.textContent = m.payload;

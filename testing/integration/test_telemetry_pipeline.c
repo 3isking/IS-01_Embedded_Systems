@@ -18,14 +18,15 @@ int main(void)
     assert(queues[mbf_ramp].count == 4);
     telem_ramp_drain();
     assert(queues[mbf_ramp].count == 0);
-    /* Decoded results survive debug queue overload and are NUL terminated. */
+    /* Raw timings survive debug queue overload; no decoder/classifier runs. */
     for (unsigned i = 0; i < 40; ++i) telem_barcode_debug(&debug);
     assert(barcode_debug_dropped > 0);
-    telem_barcode("ABC123");
-    assert(telem_net_barcode(packet, 1) == 0);
-    assert(telem_net_barcode(packet, sizeof(packet)) == 6);
-    assert(strcmp(packet, "ABC123") == 0);
-    assert(telem_net_barcode(packet, sizeof(packet)) == 0);
+    BarcodeRunBatch batch = {.stream = UINT32_MAX, .first = UINT32_MAX,
+        .dropped = UINT32_MAX, .time_us = UINT32_MAX,
+        .black_bits = 0x555, .count = BARCODE_BATCH_RUNS};
+    for (unsigned i = 0; i < BARCODE_BATCH_RUNS; ++i) batch.width_us[i] = UINT32_MAX;
+    assert(telem_barcode_runs(&batch));
+    assert(telem_net_barcode(packet, sizeof(packet)) == 0); /* formatting later */
     assert(telem_net_status_json(packet, sizeof(packet)) == 0);
     telem_net_connected(1);
     assert(network_updates == 0); /* network callback never locks RobotState */
@@ -34,6 +35,13 @@ int main(void)
     telem_net_prepare();
     assert(network_updates == 1 && snapshot_calls == 1);
     unsigned formatted = formatting_calls;
+    assert(telem_net_barcode(packet, 1) == 0);
+    int raw_len = telem_net_barcode(packet, sizeof(packet));
+    assert(raw_len > 0 && raw_len < TELEM_BARCODE_JSON_MAX);
+    assert(packet[raw_len] == 0 && strstr(packet, "\"seq\":4294967295"));
+    assert(strstr(packet, "\"black\":1365,\"us\":[4294967295,4294967295"));
+    assert(!strstr(packet, "SHORT") && !strstr(packet, "LONG"));
+    assert(telem_net_barcode(packet, sizeof(packet)) == 0);
     assert(telem_net_status_json(packet, sizeof(packet)) > 0);
     assert(strstr(packet, "\"t\":200"));
     assert(strstr(packet, ROBOT_ENCODER_FEEDBACK_ENABLE ?
@@ -70,6 +78,27 @@ int main(void)
     assert(dropped > 900);
     telem_net_publish_failed();
     assert(publish_errors == 1);
+
+    /* Formatter packet-queue backpressure retains every raw batch in order. */
+    batch.count = 1;
+    for (unsigned i = 0; i < 16; ++i) {
+        batch.first = i;
+        assert(telem_barcode_runs(&batch));
+    }
+    assert(!telem_barcode_runs(&batch)); /* no blocking, caller retains timings */
+    for (unsigned i = 0; i < 8; ++i) {
+        clock_ms += 200;
+        telem_net_prepare();
+    }
+    for (unsigned i = 0; i < 16; ++i) {
+        clock_ms += 200;
+        telem_net_prepare();
+        assert(telem_net_barcode(packet, sizeof(packet)) > 0);
+        char seq_text[32];
+        snprintf(seq_text, sizeof(seq_text), "\"seq\":%u,", i);
+        assert(strstr(packet, seq_text));
+    }
+    assert(telem_net_barcode(packet, sizeof(packet)) == 0);
 
     /* Disconnect does no formatting; failed state publication is retried. */
     telem_net_connected(0);

@@ -4,6 +4,7 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/robot-tests.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
+bash "$root/tools/test_barcode.sh"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
     -DROBOT_STRAIGHT_TEST=0 -DROBOT_ULTRASONIC_STOP_ENABLE=1 \
     "$root/testing/integration/test_robot_control.c" \

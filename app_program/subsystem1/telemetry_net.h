@@ -6,6 +6,7 @@
  * maximum width, plus NUL) fits this bound because tm_sprintf is unbounded. */
 #define TELEM_JSON_MAX 512
 #define TELEM_EVENT_JSON_MAX 128
+#define TELEM_BARCODE_JSON_MAX 512
 #define TELEM_STATUS_PERIOD_MS 200u
 void telem_net_prepare(void); /* low-priority task only */
 void telem_net_publish_failed(void); /* network owner only */
@@ -13,7 +14,7 @@ unsigned int telem_net_clock_us(void);
 /* Nonblocking copy of an already formatted packet; 0 if none is pending. */
 int telem_net_status_json(char *buf, int max);
 int telem_net_event_json(char *buf, int max);
-int telem_net_barcode(char *buf, int max); /* plain decoded text, length returned */
+int telem_net_barcode(char *buf, int max); /* raw timing JSON, length returned */
 void telem_net_connected(int connected);
 /* Raw serial text chunks, not JSON or necessarily whole lines. WiFi task
  * alone peeks/consumes; consume only after mqtt_publish accepts the chunk. */

@@ -8,6 +8,7 @@
 static mqtt_client_t fake_client = {1};
 static unsigned attempts, failures, event_takes, status_len, event_len, event_count;
 static unsigned fail_at, cost_us, now_us, armed, formats;
+static unsigned raw_len, raw_count, raw_takes;
 static char first_byte[16];
 mqtt_client_t *mqtt_client_new(void) { return &fake_client; }
 int mqtt_client_is_connected(mqtt_client_t *c) { return c && c->connected; }
@@ -55,7 +56,14 @@ int telem_net_event_json(char *buf, int max)
     assert(event_len < (unsigned)max);
     memset(buf, 'A' + (int)event_count, event_len); return (int)event_len;
 }
-int telem_net_barcode(char *buf, int max) { (void)buf; (void)max; return 0; }
+int telem_net_barcode(char *buf, int max)
+{
+    if (!raw_count) return 0;
+    assert(raw_len < (unsigned)max);
+    --raw_count; ++raw_takes;
+    memset(buf, 'R', raw_len);
+    return (int)raw_len;
+}
 int telem_net_log_peek(char *buf, int max) { (void)buf; (void)max; return 0; }
 int telem_net_log_consume(int size) { (void)size; return 1; }
 #include "../../lib/liblwip/sysdepend/pico_rp2040/mqtt_utk.c"
@@ -95,6 +103,23 @@ int main(void)
     telem_timeout(NULL);
     assert(attempts == 1 && event_takes == takes && event_count == 3);
     assert(runtime_publish.work_max_us >= 600);
-    puts("MQTT budget passed (no formatting, bounded bursts, backpressure, retained event, time/byte caps).");
+    /* Raw timing packets obey time/byte caps and retry identical bytes. */
+    attempts = 0; event_count = 0; raw_len = 250; raw_count = 1;
+    telem_timeout(NULL); /* cost still 600us: do not even drain raw queue */
+    assert(attempts == 1 && raw_takes == 0 && raw_count == 1);
+    attempts = 0; cost_us = 0; fail_at = 2;
+    telem_timeout(NULL);
+    assert(attempts == 2 && first_byte[1] == 'R' && raw_takes == 1);
+    attempts = 0; fail_at = 0;
+    telem_timeout(NULL);
+    assert(attempts == 2 && first_byte[1] == 'R' && raw_takes == 1);
+    attempts = 0; status_len = 511; raw_len = 300; raw_count = 1;
+    telem_timeout(NULL);
+    assert(attempts == 1 && raw_takes == 2); /* pending, over byte cap */
+    attempts = 0; status_len = 0;
+    telem_timeout(NULL);
+    assert(attempts == 1 && first_byte[0] == 'R' && raw_takes == 2);
+    assert(formats == 0);
+    puts("MQTT budget passed (no formatting, retained events/raw timings, time/byte caps).");
     return 0;
 }
