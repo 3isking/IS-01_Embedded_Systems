@@ -15,8 +15,9 @@ _PATTERNS = (
     0x109, 0x10c, 0x112, 0x118, 0x121, 0x124, 0x130, 0x142, 0x148, 0x160,
     0x181, 0x184, 0x190, 0x1c0,
 )
-PATTERNS = {ch: [(p >> (8 - i)) & 1 for i in range(9)]
-            for ch, p in zip(_ALPHABET, _PATTERNS) if ch.isupper() or ch == "*"}
+CODE39_PATTERNS = {ch: [(p >> (8 - i)) & 1 for i in range(9)]
+                   for ch, p in zip(_ALPHABET, _PATTERNS)}
+PATTERNS = {ch: bits for ch, bits in CODE39_PATTERNS.items() if ch.isupper() or ch == "*"}
 MAX_ERROR = 0.35
 
 

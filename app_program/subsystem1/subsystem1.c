@@ -21,7 +21,7 @@ static void nav_status_task(INT stacd, void *exinf)
     (void)stacd; (void)exinf;
     static const char *const modes[] = {
         "INITIALISING", "DISARMED", "FOLLOWING", "LINE_WAIT", "OBSTACLE_HOLD", "FAULT_STOP",
-        "BYPASSING"
+        "BYPASSING", "JUNCTION"
     };
     static const char *const lines[] = {"INIT", "FOUND", "LOST", "BOTH_BLACK", "FAULT"};
     static const char *const ranges[] = {"INIT", "CLEAR", "BLOCKED", "FAULT"};

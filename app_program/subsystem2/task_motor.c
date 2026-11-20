@@ -11,6 +11,7 @@
 #include "encoder_snapshot_retry.h"
 #include "fault_restart.h"
 #include "obstacle_bypass.h"
+#include "junction_route.h"
 
 #if ROBOT_MOTION_TEST && !ROBOT_ULTRASONIC_STOP_ENABLE
 #error "Powered motion test requires ultrasonic protection"
@@ -131,6 +132,8 @@ void motor_task(INT stacd, void *exinf)
         if (snapshot_busy) {
             decision = (RobotDecision){0, 0, ROBOT_FAULT_STOP,
                 snapshot_action == ENCODER_SNAPSHOT_TIMEOUT ? ROBOT_FAULT_MOTOR : 0};
+            if (snapshot_action == ENCODER_SNAPSHOT_TIMEOUT)
+                junction_route_interrupt(&control.route);
             if (snapshot_action == ENCODER_SNAPSHOT_TIMEOUT && !snapshot_timeout_reported) {
                 snapshot_timeout_reported = diagnostic_send(&(RobotDiagnostic){
                     .kind = DIAG_ENCODER_FAULT,
@@ -155,23 +158,32 @@ void motor_task(INT stacd, void *exinf)
             /* Pausing policy avoids treating the deliberately old forward
              * range as a sensor failure during the multi-second servo sweep. */
             decision = (RobotDecision){0, 0, ROBOT_OBSTACLE_HOLD, 0};
+            junction_route_interrupt(&control.route);
 #if ROBOT_BYPASS_ENABLE && !ROBOT_MOTION_TEST
             if (bypass_active(&bypass)) (void)bypass_abort(&bypass, BP_WHY_STOP);
 #endif
         } else if (robot_snapshot(&snapshot) == E_OK) {
+#if ROBOT_MANUAL_JUNCTION_AVAILABLE
+            snapshot.manual_request = junction_manual_take();
+            snapshot.manual_session = junction_manual_session();
+#endif
+            const RobotWheels wheels = {enc.left_count, enc.right_count, enc.valid};
 #if ROBOT_BYPASS_ENABLE && !ROBOT_MOTION_TEST
             bool drive = ROBOT_DRIVE_ENABLE && !APP_TEST;
             if (bypass_active(&bypass)) {
+                junction_route_interrupt(&control.route);
                 BypassInput in = bypass_input(&snapshot, &enc, now);
                 decision = drive ? bypass_step(&bypass, &in, now)
                                  : bypass_abort(&bypass, BP_WHY_STOP);
             } else {
-                decision = robot_control_step(&control, &snapshot, now, drive);
+                decision = robot_control_with_wheels(&control, &snapshot, now, drive,
+                                                      bypass_off_line ? NULL : &wheels);
                 /* A fresh LEFT/RIGHT scan decision while held at an obstacle
                  * starts the manoeuvre. Each decision is used at most once;
                  * a decision that cannot be used is logged with the reason. */
                 const RobotObstacle *ob = &snapshot.obstacle;
-                if (ob->timestamp_ms && ob->count != bypass_seen_count) {
+                if (control.route.status.stage != ROUTE_ABORTED &&
+                    ob->timestamp_ms && ob->count != bypass_seen_count) {
                     UW age = now - ob->timestamp_ms;
                     BypassGate g = bypass_gate(ob->side, drive, control.started,
                         bypass_failures, age, decision.mode == ROBOT_OBSTACLE_HOLD,
@@ -239,9 +251,11 @@ void motor_task(INT stacd, void *exinf)
             if (decision.mode == ROBOT_FOLLOWING && !bypass_active(&bypass))
                 bypass_failures = 0;
 #else
-            decision = robot_control_step(&control, &snapshot, now,
-                                           ROBOT_DRIVE_ENABLE && !APP_TEST);
+            decision = robot_control_with_wheels(&control, &snapshot, now,
+                                                  ROBOT_DRIVE_ENABLE && !APP_TEST, &wheels);
 #endif
+        } else {
+            junction_route_interrupt(&control.route);
         }
         if (!snapshot_busy && !ROBOT_MOTION_TEST && ROBOT_ENCODER_FEEDBACK_ENABLE) {
             decision = encoder_motor_apply(&encoder_control, decision, now,
@@ -277,7 +291,10 @@ void motor_task(INT stacd, void *exinf)
         /* Sensor history belongs to control.latched and its recovery dwell.
          * Do not reassert withdrawn sensor flags every stopped cycle. */
         UB permanent = decision.stop_causes & (UB)~ROBOT_SENSOR_FAULTS;
-        if (permanent) robot_request_stop(permanent);
+        if (permanent) {
+            junction_route_interrupt(&control.route);
+            robot_request_stop(permanent);
+        }
         if (control.started && !armed) {
             robot_set_armed();
             armed = true;
@@ -292,6 +309,7 @@ void motor_task(INT stacd, void *exinf)
             UB stop = robot_stop_latched();
             if (stop) {
                 motor_stop();
+                junction_route_interrupt(&control.route);
                 decision = (RobotDecision){0, 0, ROBOT_FAULT_STOP, stop};
             } else if (robot_scan_active() || (robot_range_blocked()
 #if ROBOT_BYPASS_ENABLE && !ROBOT_MOTION_TEST
@@ -300,10 +318,12 @@ void motor_task(INT stacd, void *exinf)
 #endif
                        )) {
                 motor_stop();
+                junction_route_interrupt(&control.route);
                 decision = (RobotDecision){0, 0, ROBOT_OBSTACLE_HOLD, 0};
             } else if (!motor_run_for(decision.left_duty, decision.right_duty,
                                       ROBOT_CONTROL_MAX_GAP_MS)) {
                 motor_stop();
+                junction_route_interrupt(&control.route);
                 robot_request_stop(ROBOT_FAULT_MOTOR);
                 decision = (RobotDecision){0, 0, ROBOT_FAULT_STOP, ROBOT_FAULT_MOTOR};
             }
@@ -319,7 +339,8 @@ void motor_task(INT stacd, void *exinf)
             encoder_motor_reset(&encoder_control);
         RobotMotor motor = {.timestamp_ms = now,
             .left_duty = decision.left_duty, .right_duty = decision.right_duty,
-            .measured_valid = false};
+            .route = control.route.status, .manual_id = control.route.manual_id,
+            .manual_result = control.route.manual_result};
         /* Busy/not-ready reads contain placeholders. Retain the last valid
          * count values for display, explicitly marked unmeasured below. */
         bool counters_available = enc.valid || enc.read_status == ENCODER_READ_CAPTURE_INVALID;

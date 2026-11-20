@@ -9,9 +9,10 @@ it works on a network with no internet access.
     python tools/dashboard/dashboard.py --demo     # fake robot, no broker needed
 
 Then open http://localhost:8080
-Read-only: it never publishes anything to the robot.
+Read-only by default. --junction-test enables a local, one-shot test downlink.
 """
 import argparse
+import hmac
 import json
 import math
 import os
@@ -25,6 +26,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from barcode import BarcodeTracker, PATTERNS
 from barcode_adc import AdcTracker, stop_go_scan
+from route_cards import route_cards
+from junction_test import ACTIONS, COMMAND_TOPIC, TELEMETRY_TOPIC, JunctionTest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPLAY = 400            # recent messages replayed to a browser that connects late
@@ -38,6 +41,8 @@ class Hub:
         self.clients = []
         self.recent = []
         self.last_status = None     # latest telemetry packet, always replayed
+        self.junction_payload = None
+        self.junction_rx = 0.0
         self.barcode_trackers = {}
         self.last_barcodes = {}
         self.broker = {"type": "broker", "state": "connecting", "detail": ""}
@@ -46,6 +51,8 @@ class Hub:
         with self.lock:
             if message["type"] == "broker":
                 self.broker = message
+                if message["state"] != "connected":
+                    self.junction_payload = None
             elif message.get("topic", "").endswith(("/barcode/raw", "/barcode/adc")):
                 topic = message["topic"]
                 adc = topic.endswith("/adc")
@@ -64,6 +71,9 @@ class Hub:
             else:
                 if message.get("topic", "").endswith("/telemetry"):
                     self.last_status = message
+                    if message["topic"] == TELEMETRY_TOPIC and not message.get("retained"):
+                        self.junction_payload = message["payload"]
+                        self.junction_rx = time.monotonic()
                 else:
                     self.recent.append(message)
                     del self.recent[:-REPLAY]
@@ -136,7 +146,7 @@ def _take_packet(buffer):
     return first >> 4, first & 0x0F, body
 
 
-def mqtt_loop(hub, args):
+def mqtt_loop(hub, args, junction_test=None):
     keepalive = 30
     while True:
         sock = None
@@ -157,9 +167,14 @@ def mqtt_loop(hub, args):
             for topic in args.topic:
                 subscribe += _string(topic) + b"\x00"       # QoS 0
             sock.sendall(_packet(0x82, subscribe))
-            sock.settimeout(1.0)
+            sock.settimeout(0.1 if junction_test else 1.0)
             buffer, last_ping, last_rx = bytearray(), time.time(), time.time()
+            connected = False
             while True:
+                if connected and junction_test:
+                    body = junction_test.take()
+                    if body:
+                        sock.sendall(_packet(0x30, _string(COMMAND_TOPIC) + body))  # QoS 0, no retain
                 try:
                     chunk = sock.recv(4096)
                     if not chunk:
@@ -176,13 +191,17 @@ def mqtt_loop(hub, args):
                     if kind == 2:                           # CONNACK
                         if data[1] != 0:
                             raise ConnectionError(f"broker refused (code {data[1]})")
+                        connected = True
                         hub.publish({"type": "broker", "state": "connected",
                                      "detail": f"{args.broker}:{args.port}"})
                     elif kind == 3:                         # PUBLISH
                         n = struct.unpack(">H", data[:2])[0]
                         topic = data[2:2 + n].decode("utf-8", "replace")
                         start = 2 + n + (2 if pflags & 0x06 else 0)
-                        hub.publish(message(topic, data[start:]))
+                        received = message(topic, data[start:])
+                        if pflags & 1:
+                            received["retained"] = True
+                        hub.publish(received)
                 now = time.time()
                 if now - last_ping >= keepalive / 2:
                     sock.sendall(b"\xc0\x00")               # PINGREQ
@@ -191,6 +210,8 @@ def mqtt_loop(hub, args):
                     raise ConnectionError("broker silent")
         except (OSError, ValueError, IndexError, struct.error) as error:
             hub.publish({"type": "broker", "state": "down", "detail": str(error)})
+            if junction_test:
+                junction_test.discard()
             time.sleep(2)
         finally:
             if sock:
@@ -309,10 +330,59 @@ def demo_loop(hub, base):
 
 # ---------------------------------------------------------------------- HTTP
 
-def make_handler(hub):
+def make_handler(hub, junction_test=None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
+
+        def json_response(self, status, data):
+            payload = json.dumps(data).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def local_host(self):
+            port = self.server.server_address[1]
+            suffix = f":{port}" if port != 80 else ""
+            host = self.headers.get("Host")
+            return host if host in (f"localhost{suffix}", f"127.0.0.1{suffix}") else None
+
+        def do_POST(self):
+            if self.path != "/junction-test":
+                self.send_error(404)
+                return
+            host = self.local_host()
+            if (not junction_test or not host or self.headers.get("Origin") != f"http://{host}" or
+                not hmac.compare_digest(self.headers.get("X-Junction-Key", "").encode(),
+                                        junction_test.key.encode())):
+                self.json_response(403, {"error": "Local junction test not authorized"})
+                return
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if (self.headers.get_content_type() != "application/json" or
+                    self.headers.get("Transfer-Encoding") or not 1 <= size <= 64):
+                    raise ValueError
+                self.connection.settimeout(2)
+                data = json.loads(self.rfile.read(size))
+                action = data.get("action") if isinstance(data, dict) else None
+                if type(action) is not str or action not in ACTIONS:
+                    raise ValueError
+            except (ValueError, OSError):
+                self.json_response(400, {"error": "Expected one junction action"})
+                return
+            try:
+                with hub.lock:
+                    if hub.broker["state"] != "connected":
+                        raise ValueError("Broker is not connected")
+                    result = junction_test.queue_action(action, hub.junction_payload,
+                                                        time.monotonic() - hub.junction_rx)
+            except ValueError as error:
+                self.json_response(409, {"error": str(error)})
+                return
+            self.json_response(202, result)  # robot ACK comes from live telemetry
 
         def do_GET(self):
             if self.path in ("/", "/index.html"):
@@ -324,6 +394,19 @@ def make_handler(hub):
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(page)
+            elif self.path == "/barcode-routes":
+                try:
+                    data, status = route_cards(), 200
+                except (OSError, ValueError) as error:
+                    data, status = {"error": str(error)}, 500
+                self.json_response(status, data)
+            elif self.path == "/junction-test":
+                if not junction_test:
+                    self.json_response(200, {"enabled": False})
+                elif self.local_host():
+                    self.json_response(200, {"enabled": True, "key": junction_test.key})
+                else:
+                    self.json_response(403, {"error": "Open this dashboard on localhost"})
             elif self.path == "/events":
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
@@ -352,20 +435,27 @@ def main():
     p.add_argument("--broker", default="127.0.0.1", help="Mosquitto host (default: this laptop)")
     p.add_argument("--port", type=int, default=1883)
     p.add_argument("--username")
-    p.add_argument("--password")
+    p.add_argument("--password", default=os.getenv("DASHBOARD_MQTT_PASSWORD"))
     p.add_argument("--topic", action="append",
                    help="topic filter to subscribe to (repeatable, default robot/#)")
     p.add_argument("--http-host", default="127.0.0.1",
                    help="0.0.0.0 lets other devices on the network open the page")
     p.add_argument("--http-port", type=int, default=8080)
     p.add_argument("--demo", action="store_true", help="fake robot data, no broker")
+    p.add_argument("--junction-test", action="store_true", help="local, authenticated one-shot junction controls")
     args = p.parse_args()
     args.topic = args.topic or ["robot/#"]
+    junction_test = None
+    if args.junction_test:
+        if args.demo or args.http_host != "127.0.0.1" or not args.username or not args.password:
+            p.error("--junction-test needs a localhost dashboard, no --demo, and an authenticated broker login "
+                    "(--username and DASHBOARD_MQTT_PASSWORD or --password)")
+        junction_test = JunctionTest()
 
     hub = Hub()
-    worker = (lambda: demo_loop(hub, "robot/IS01")) if args.demo else (lambda: mqtt_loop(hub, args))
+    worker = (lambda: demo_loop(hub, "robot/IS01")) if args.demo else (lambda: mqtt_loop(hub, args, junction_test))
     threading.Thread(target=worker, daemon=True).start()
-    server = ThreadingHTTPServer((args.http_host, args.http_port), make_handler(hub))
+    server = ThreadingHTTPServer((args.http_host, args.http_port), make_handler(hub, junction_test))
     server.daemon_threads = True
     source = "DEMO data" if args.demo else f"MQTT {args.broker}:{args.port} {args.topic}"
     print(f"Dashboard: http://localhost:{args.http_port}   ({source})   Ctrl+C to stop")

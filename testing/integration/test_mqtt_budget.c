@@ -75,7 +75,62 @@ int telem_net_barcode_adc(char *buf, int max)
 }
 int telem_net_log_peek(char *buf, int max) { (void)buf; (void)max; return 0; }
 int telem_net_log_consume(int size) { (void)size; return 1; }
+#if APP_JUNCTION_TEST
+#include "../../app_program/subsystem2/junction_manual.h"
+#define MQTT_USERNAME "test_robot"
+#define MQTT_PASSWORD "test_fixture"
+#define LWIP_RAND() 0xdeu
+static mqtt_request_cb_t on_suback;
+static mqtt_incoming_publish_cb_t on_publish;
+static mqtt_incoming_data_cb_t on_payload;
+static uint32_t session;
+static unsigned offers;
+static uint8_t offered[JUNCTION_MANUAL_BYTES];
+void junction_manual_set_session(uint32_t value) { session = value; }
+uint32_t junction_manual_session(void) { return session; }
+void junction_manual_receive(const uint8_t *data) { memcpy(offered, data, sizeof(offered)); ++offers; }
+void mqtt_set_inpub_callback(mqtt_client_t *c, mqtt_incoming_publish_cb_t pub,
+                             mqtt_incoming_data_cb_t body, void *arg)
+{
+    assert(c == &fake_client && !arg);
+    on_publish = pub;
+    on_payload = body;
+}
+err_t mqtt_subscribe(mqtt_client_t *c, const char *topic, u8_t qos, mqtt_request_cb_t cb, void *arg)
+{
+    assert(c == &fake_client && !strcmp(topic, JUNCTION_MANUAL_TOPIC) && !qos && !arg);
+    on_suback = cb;
+    return ERR_OK;
+}
+#endif
 #include "../../lib/liblwip/sysdepend/pico_rp2040/mqtt_utk.c"
+#if APP_JUNCTION_TEST
+static void test_downlink(void)
+{
+    static const uint8_t body[] = "000000de000003e8000000992";
+    connection_cb(&fake_client, NULL, MQTT_CONNECT_ACCEPTED);
+    assert(!session && on_publish && on_payload && on_suback);
+    on_suback(NULL, ERR_MEM);
+    assert(!session);
+    on_suback(NULL, ERR_OK);
+    assert(session == 0xdeu);
+    on_publish(NULL, "robot/IS01/event", JUNCTION_MANUAL_BYTES);
+    on_payload(NULL, body, JUNCTION_MANUAL_BYTES, MQTT_DATA_FLAG_LAST);
+    on_publish(NULL, JUNCTION_MANUAL_TOPIC, JUNCTION_MANUAL_BYTES + 1u);
+    on_payload(NULL, body, JUNCTION_MANUAL_BYTES + 1u, MQTT_DATA_FLAG_LAST);
+    on_publish(NULL, JUNCTION_MANUAL_TOPIC, JUNCTION_MANUAL_BYTES);
+    on_payload(NULL, body, 4, MQTT_DATA_FLAG_LAST);
+    assert(!offers);
+    on_publish(NULL, JUNCTION_MANUAL_TOPIC, JUNCTION_MANUAL_BYTES);
+    on_payload(NULL, body, 4, 0);
+    assert(!offers);
+    on_payload(NULL, body + 4, JUNCTION_MANUAL_BYTES - 4u, MQTT_DATA_FLAG_LAST);
+    assert(offers == 1 && !memcmp(body, offered, JUNCTION_MANUAL_BYTES));
+    connection_cb(&fake_client, NULL, 1);
+    assert(!session);
+    puts("MQTT manual subscription passed (SUBACK, topic, bounded fragments, disconnect).");
+}
+#endif
 int main(void)
 {
     client = &fake_client;
@@ -155,5 +210,8 @@ int main(void)
     cost_us = 0; event_count = 0;
     assert(formats == 0);
     puts("MQTT budget passed (no formatting, retained events/raw timings/ADC, time/byte caps).");
+#if APP_JUNCTION_TEST
+    test_downlink();
+#endif
     return 0;
 }

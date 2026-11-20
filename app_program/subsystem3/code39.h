@@ -328,7 +328,8 @@ static inline bool code39_find_start(Code39 *c)
 static inline bool code39_scan_buffer_for_stop(Code39 *c)
 {
     if (!c->active || c->ending || !c->timing_valid) return false;
-    while ((uint32_t)c->frame_next + 10u <= c->ring_count) {
+    while (c->frame_next < c->ring_count) {
+        /* A closed white gap can be checked before the next symbol ends. */
         uint16_t gap_offset = c->frame_next;
         if (code39_ring_black(c, gap_offset)) {
             code39_abort_frame(c, CODE39_REJECT_GAP);
@@ -340,6 +341,7 @@ static inline bool code39_scan_buffer_for_stop(Code39 *c)
             code39_abort_frame(c, CODE39_REJECT_GAP);
             return false;
         }
+        if ((uint32_t)gap_offset + 10u > c->ring_count) break;
         uint32_t runs[9];
         for (unsigned i = 0; i < 9; ++i) {
             uint16_t offset = (uint16_t)(gap_offset + 1 + i);

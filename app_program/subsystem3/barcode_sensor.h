@@ -23,14 +23,19 @@ static inline bool barcode_sensor_is_black(int level, bool previous_black)
  * <= W iff delta <= ceil((W+1)*C/1000)-1, including negative outliers.
  * Do not replace this with rounded ADC thresholds: that changes edge timing. */
 typedef struct { int white, direction, black_delta, white_delta; } BarcodeThresholds;
-static inline BarcodeThresholds barcode_sensor_thresholds(uint16_t white, uint16_t black)
+static inline BarcodeThresholds barcode_thresholds_for_levels(uint16_t white, uint16_t black,
+                                                              int enter, int leave)
 {
     int contrast = (int)black - white;
     int direction = contrast < 0 ? -1 : 1;
     int magnitude = contrast * direction;
     return (BarcodeThresholds){white, direction,
-        (ROBOT_BARCODE_BLACK_LEVEL * magnitude + 999) / 1000,
-        ((ROBOT_BARCODE_WHITE_LEVEL + 1) * magnitude + 999) / 1000 - 1};
+        (enter * magnitude + 999) / 1000, ((leave + 1) * magnitude + 999) / 1000 - 1};
+}
+static inline BarcodeThresholds barcode_sensor_thresholds(uint16_t white, uint16_t black)
+{
+    return barcode_thresholds_for_levels(white, black, ROBOT_BARCODE_BLACK_LEVEL,
+                                        ROBOT_BARCODE_WHITE_LEVEL);
 }
 /* Requires valid nonzero calibration, checked by the acquisition owner. */
 static inline bool barcode_sensor_raw_is_black(uint16_t raw, const BarcodeThresholds *t,

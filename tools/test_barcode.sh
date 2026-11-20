@@ -12,3 +12,4 @@ for test in barcode_capture barcode_adc telemetry_pipeline mqtt_budget; do
 done
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/testing/integration/test_dashboard_barcode.py"
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/testing/integration/test_dashboard_barcode_adc.py"
+PYTHONDONTWRITEBYTECODE=1 python3 "$root/testing/integration/test_dashboard_routes.py"

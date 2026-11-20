@@ -31,6 +31,8 @@ int main(void)
     telem_net_connected(1);
     assert(network_updates == 0); /* network callback never locks RobotState */
     clock_ms = 200;
+    test_snapshot.line.barcode_char = 'L';
+    test_snapshot.motor.route = (RobotRouteStatus){'L', ROUTE_LEFT, ROUTE_WAIT};
     telem_log(TELEM_SRC_BARCODE, TELEM_EVT_BARCODE, 3);
     telem_net_prepare();
     assert(network_updates == 1 && snapshot_calls == 1);
@@ -44,6 +46,7 @@ int main(void)
     assert(telem_net_barcode(packet, sizeof(packet)) == 0);
     assert(telem_net_status_json(packet, sizeof(packet)) > 0);
     assert(strstr(packet, "\"t\":200"));
+    assert(strstr(packet, "\"route\":[76,76,1,1]"));
     assert(strstr(packet, ROBOT_ENCODER_FEEDBACK_ENABLE ?
                   "\"encoder_fb\":1" : "\"encoder_fb\":0"));
     assert(telem_net_event_json(packet, sizeof(packet)) > 0);

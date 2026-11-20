@@ -1,6 +1,5 @@
-/* One owner for the IR ADC and GP20 calibration. GP26/27 steer; GP28 captures
- * raw black/white durations and streams its raw ADC values. Only the dashboard
- * interprets barcode characters.
+/* One owner for the IR ADC and GP20 calibration. GP26/27 steer; GP28 decodes
+ * framed route characters and streams raw timing/ADC data for diagnostics.
  * Buffered telemetry never waits on serial or the network.
  * Register-level access avoids mixing SDK headers with kernel headers. */
 #include "line_sensors.h"
@@ -12,6 +11,11 @@
 #include "../subsystem2/drv_encoder.h" /* read-only position for the ADC stream */
 #include "barcode_capture.h"
 #include "barcode_sensor.h"
+#if ROBOT_BARCODE_ROUTE_AVAILABLE
+#include "../subsystem1/diagnostics.h"
+#include "barcode_nav.h"
+static BarcodeNav barcode_nav;
+#endif
 
 #define ADC_BASE_ADDR   0x4004C000u
 #define ADC_CS_REG      (ADC_BASE_ADDR + 0x00u)
@@ -173,8 +177,14 @@ void line_sensors_task(INT stacd, void *exinf)
     bool barcode_calibrated = white[2] <= 4095 && black[2] <= 4095 &&
                               (contrast >= 200 || contrast <= -200);
     BarcodeThresholds barcode_thresholds = barcode_sensor_thresholds(white[2], black[2]);
+#if ROBOT_BARCODE_ROUTE_AVAILABLE
+    const BarcodeThresholds route_thresholds = barcode_thresholds_for_levels(
+        white[2], black[2], ROBOT_ROUTE_BLACK_LEVEL, ROBOT_ROUTE_WHITE_LEVEL);
+    uint32_t barcode_seq = 0;
+    uint8_t barcode_char = 0;
+#endif
     if (!barcode_calibrated)
-        tm_printf((UB*)"BARCODE: GP28 calibration invalid; timing capture disabled\n");
+        tm_printf((UB*)"BARCODE: GP28 calibration invalid; timing capture and route decoding disabled\n");
     for (;;) {
         UW work_start = in_w(TIMER_TIMERAWL);
         runtime_begin(&runtime_line, work_start, ROBOT_LINE_PERIOD_MS * 1000u);
@@ -201,14 +211,27 @@ void line_sensors_task(INT stacd, void *exinf)
         line.state = adc_ok
             ? robot_line_classify(line.raw, white, black, &line.error) : ROBOT_LINE_FAULT;
         line.timestamp_ms = robot_now_ms();
+#if ROBOT_BARCODE_ADC_STREAM || ROBOT_BARCODE_ROUTE_AVAILABLE
+        EncoderReading wheels;
+        encoder_read(&wheels); /* bounded snapshot; share it with the ADC stream */
+#endif
+#if ROBOT_BARCODE_ROUTE_AVAILABLE
+        char decoded = barcode_nav_sample(&barcode_nav, &route_thresholds, line.raw[2], sample_us,
+            adc_ok && barcode_calibrated && wheels.read_status == ENCODER_READ_OK,
+            wheels.left_count, wheels.right_count);
+        if (decoded) {
+            barcode_char = (uint8_t)decoded;
+            ++barcode_seq;
+            (void)diagnostic_send(&(RobotDiagnostic){.kind = DIAG_BARCODE,
+                                                    .data.text = {decoded, '\0'}});
+        }
+        line.barcode_char = barcode_char;
+        line.barcode_seq = barcode_seq;
+#endif
         (void)robot_publish_line(&line);
 #if ROBOT_BARCODE_ADC_STREAM
         /* Raw values need no calibration; a full handover queue drops the
-         * batch and counts it rather than delaying acquisition. The wheel
-         * position (bounded lock-free snapshot, either core) lets the
-         * dashboard measure bars in distance instead of time. */
-        EncoderReading wheels;
-        encoder_read(&wheels);
+         * batch and counts it rather than delaying acquisition. */
         int32_t wheel_pos = (int32_t)((uint32_t)wheels.left_count + (uint32_t)wheels.right_count);
         if ((adc_ok ? barcode_adc_sample(&barcode_adc, line.raw[2], sample_us, wheel_pos,
                                          wheels.read_status == ENCODER_READ_OK)

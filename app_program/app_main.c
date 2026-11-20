@@ -92,6 +92,10 @@ EXPORT INT usermain(void)
     ER er = robot_state_init();
     if (er < E_OK) startup_failed("RobotState", er);
 
+#if ROBOT_MANUAL_JUNCTION_AVAILABLE
+    er = junction_manual_init();
+    if (er < E_OK) startup_failed("junction test input", er);
+#endif
     ER (*const init[])(void) = {subsystem2_init, subsystem1_init, subsystem3_init,
                                 subsystem4_init, subsystem5_init};
     const char *const names[] = {"motor", "telemetry", "line", "terrain", "range"};

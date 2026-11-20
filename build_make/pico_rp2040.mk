@@ -106,6 +106,18 @@ ifeq ($(TEST),1)
 TEST_SUFFIX := _test
 endif
 
+# Opt-in track test only; the normal MQTT client remains publish-only.
+JUNCTION_TEST ?= 0
+ifneq ($(filter $(JUNCTION_TEST),0 1),$(JUNCTION_TEST))
+$(error Unknown JUNCTION_TEST '$(JUNCTION_TEST)'; use 0 or 1)
+endif
+ifeq ($(JUNCTION_TEST),1)
+ifneq ($(MQTT)$(TEST),10)
+$(error JUNCTION_TEST=1 requires MQTT=1 and TEST=0)
+endif
+JUNCTION_SUFFIX := _junction_test
+endif
+
 # CRASH_REPORT=1 also copies every console line to UART0 on GP0 (TX) /
 # GP1 (RX), 115200 8N1.  UART output is sent immediately, so it still shows
 # the last messages and the kernel's crash report after a crash, when the
@@ -131,7 +143,7 @@ endif
 # a live hazard: an SMP=1 build was once flashed in place of an SMP=0 one and
 # only the banner in the log revealed it.
 #
-EXE_FILE := mtk3pico_smp$(SMP)_$(CONSOLE)$(WIFI_SUFFIX)$(NET_SUFFIX)$(MQTT_SUFFIX)$(CRASH_SUFFIX)$(TEST_SUFFIX)
+EXE_FILE := mtk3pico_smp$(SMP)_$(CONSOLE)$(WIFI_SUFFIX)$(NET_SUFFIX)$(MQTT_SUFFIX)$(CRASH_SUFFIX)$(TEST_SUFFIX)$(JUNCTION_SUFFIX)
 
 GCC := arm-none-eabi-gcc
 AS := arm-none-eabi-gcc
@@ -237,7 +249,7 @@ ifeq ($(SMP),1)
 CFLAGS  += -DCNF_SMP=1
 ASFLAGS += -DCNF_SMP=1
 endif
-CFLAGS  += -DAPP_TEST=$(TEST)
+CFLAGS  += -DAPP_TEST=$(TEST) -DAPP_JUNCTION_TEST=$(JUNCTION_TEST)
 CFLAGS  += -DTM_CONSOLE_UART=$(CRASH_REPORT) -DTM_SERIAL_OUTPUT=$(SERIAL_OUTPUT)
 ifeq ($(CRASH_REPORT),0)
 CFLAGS  += -DBOARD_UART0_FREE=1
@@ -269,7 +281,7 @@ endif
 # before any recipe executes.
 ################################################################################
 
-PROFILE_ID := smp$(SMP)-$(CONSOLE)-wifi$(WIFI)-net$(NET)-mqtt$(MQTT)-crash$(CRASH_REPORT)-test$(TEST)-serial$(SERIAL_OUTPUT)
+PROFILE_ID := smp$(SMP)-$(CONSOLE)-wifi$(WIFI)-net$(NET)-mqtt$(MQTT)-crash$(CRASH_REPORT)-test$(TEST)-serial$(SERIAL_OUTPUT)-junction$(JUNCTION_TEST)
 PROFILE_FILE := .build_profile
 
 ifneq ($(strip $(shell cat $(PROFILE_FILE) 2>/dev/null)),$(PROFILE_ID))

@@ -11,12 +11,13 @@
 #define EI(state) ((void)(state))
 #define ROBOT_STATE_H
 #include "../../app_program/robot_model.h"
+#include "../../app_program/subsystem1/telemetry_net.h"
 
 /* Byte-budgeted fake kernel queues: tests exercise real production producers,
  * formatting and consumers. Every send/receive must be nonblocking. */
 typedef struct {
     unsigned cap, max, used, head, tail, count, len[128];
-    unsigned char data[128][512];
+    unsigned char data[128][TELEM_JSON_MAX];
 } TestQueue;
 static TestQueue queues[12];
 static unsigned queue_count, formatting_calls, snapshot_calls, network_updates;
@@ -25,7 +26,7 @@ static BOOL snapshot_fails, network_fails;
 static RobotSnapshot test_snapshot;
 ID tk_cre_mbf(const T_CMBF *c)
 {
-    assert(++queue_count < 12 && c->maxmsz <= 512);
+    assert(++queue_count < 12 && c->maxmsz <= TELEM_JSON_MAX);
     queues[queue_count].cap = c->bufsz;
     queues[queue_count].max = c->maxmsz;
     return (ID)queue_count;

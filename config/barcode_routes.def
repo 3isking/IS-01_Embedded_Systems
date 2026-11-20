@@ -1,0 +1,6 @@
+// One Code 39 character per entry. Actions: LEFT, RIGHT, AROUND, FORWARD.
+// Rebuild and flash the Pico after editing. The dashboard reads this same file.
+ROBOT_BARCODE_ROUTE('L', LEFT)
+ROBOT_BARCODE_ROUTE('R', RIGHT)
+ROBOT_BARCODE_ROUTE('U', AROUND)
+ROBOT_BARCODE_ROUTE('F', FORWARD)

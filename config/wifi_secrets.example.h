@@ -21,4 +21,9 @@
 #define MQTT_CLIENT_ID   "mtk3smp-pico"
 #define MQTT_TOPIC       "mtk3smp-pico/heartbeat"
 
+/* Required to enable the downlink in the _junction_test image only.
+ * Use a private, authenticated broker and a dedicated robot account. */
+/* #define MQTT_USERNAME "is01_robot" */
+/* #define MQTT_PASSWORD "set-your-own-password" */
+
 #endif /* WIFI_SECRETS_H */

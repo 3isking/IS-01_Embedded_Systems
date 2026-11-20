@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "subsystem4/terrain.h"
+#include "subsystem2/junction_manual.h"
 
 /* One bit per owner. A network/terrain measurement fault alone is noncritical.
  * Sensor stops recover only through the controller's healthy-data dwell;
@@ -20,7 +21,8 @@ enum {
 enum {
     ROBOT_INITIALISING, ROBOT_DISARMED, ROBOT_FOLLOWING,
     ROBOT_LINE_WAIT, ROBOT_OBSTACLE_HOLD, ROBOT_FAULT_STOP,
-    ROBOT_BYPASSING /* driving around an obstacle (subsystem2/obstacle_bypass.h) */
+    ROBOT_BYPASSING, /* driving around an obstacle (subsystem2/obstacle_bypass.h) */
+    ROBOT_JUNCTION
 };
 enum { ROBOT_LINE_INIT, ROBOT_LINE_FOUND, ROBOT_LINE_LOST,
        ROBOT_LINE_AMBIGUOUS, ROBOT_LINE_FAULT };
@@ -31,6 +33,8 @@ typedef struct {
     uint16_t raw[3]; /* GP26 steering-left / GP27 steering-right / GP28 barcode */
     int16_t error;   /* -1000 left .. +1000 right, not a motor command */
     uint8_t state;
+    uint8_t barcode_char; /* latest complete single-character frame, or 0 */
+    uint32_t barcode_seq; /* increments once per scan, including repeated characters */
 } RobotLine;
 
 typedef struct {
@@ -38,6 +42,12 @@ typedef struct {
     uint16_t distance_cm; /* 0 invalid; 511 echo beyond max range (Tribunal CR1) */
     uint8_t state, error;
 } RobotRange;
+
+/* Wire values for the dashboard's route status. */
+enum { ROUTE_NONE, ROUTE_LEFT, ROUTE_RIGHT, ROUTE_AROUND, ROUTE_FORWARD };
+enum { ROUTE_IDLE, ROUTE_WAIT, ROUTE_ENTER, ROUTE_SETTLE_TURN, ROUTE_TURN,
+       ROUTE_SETTLE_EXIT, ROUTE_DONE, ROUTE_ABORTED };
+typedef struct { uint8_t character, action, stage; } RobotRouteStatus;
 
 typedef struct {
     uint32_t timestamp_ms;
@@ -48,6 +58,9 @@ typedef struct {
     int32_t heading_mdeg; /* encoder yaw estimate; positive counterclockwise */
     uint32_t left_encoder_invalid, right_encoder_invalid;
     bool measured_valid; /* both encoders initialised, no lost/ambiguous edges */
+    RobotRouteStatus route;
+    uint32_t manual_id; /* latest request handled by the motor owner */
+    uint8_t manual_result;
 } RobotMotor;
 
 /* Last obstacle-scan decision (subsystem 5). Information only: it never
@@ -69,7 +82,21 @@ typedef struct {
     uint32_t motor_gap_max_ms, motor_missed_deadlines;
     uint8_t mode, faults, stop_latched;
     RobotObstacle obstacle;
+    /* Filled on the motor task's local copy only, never by a publisher. */
+    uint32_t manual_session;
+    JunctionRequest manual_request;
 } RobotSnapshot;
+
+typedef struct { int32_t left, right; bool valid; } RobotWheels;
+
+typedef struct {
+    RobotRouteStatus status;
+    uint32_t seen_seq, since, sample_ms, still_since;
+    int32_t origin[2], target[2];
+    bool candidate, resync;
+    uint32_t manual_session, manual_id, manual_stamp, manual_since;
+    uint8_t manual_result;
+} RobotRoute;
 
 typedef struct {
     uint32_t ready_since, lost_since, crossing_since, crossing_last_black;
@@ -83,6 +110,7 @@ typedef struct {
     uint8_t turn_ticks;
     bool ready_pending, lost_pending, started, obstacle;
     uint8_t latched;
+    RobotRoute route;
 } RobotControl;
 
 typedef struct {
@@ -93,6 +121,8 @@ typedef struct {
 /* Pure policy; no RTOS, hardware, network or shared state. */
 RobotDecision robot_control_step(RobotControl *control, const RobotSnapshot *input,
                                 uint32_t now_ms, bool drive_enabled);
+RobotDecision robot_control_with_wheels(RobotControl *control, const RobotSnapshot *input,
+                                       uint32_t now_ms, bool drive_enabled, const RobotWheels *wheels);
 uint8_t robot_line_classify(const uint16_t raw[3], const uint16_t white[3],
                             const uint16_t black[3], int16_t *error);
 #endif

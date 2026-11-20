@@ -11,6 +11,21 @@ bash "$root/tools/test_barcode.sh"
     "$root/app_program/robot_control.c" -o "$work/test_robot"
 "$work/test_robot"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
+    -DROBOT_BARCODE_ROUTE_ENABLE=1 -DROBOT_ENCODER_FEEDBACK_ENABLE=1 \
+    -DROBOT_STRAIGHT_TEST=0 -DROBOT_ULTRASONIC_STOP_ENABLE=1 \
+    "$root/testing/integration/test_junction_route.c" \
+    "$root/app_program/robot_control.c" -o "$work/test_junction_route"
+"$work/test_junction_route"
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" -I"$root/testing/host" \
+    -DAPP_JUNCTION_TEST=1 "$root/testing/integration/test_manual_junction.c" \
+    "$root/app_program/robot_control.c" -o "$work/test_manual_junction"
+"$work/test_manual_junction"
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/testing/host" \
+    -DAPP_JUNCTION_TEST=1 "$root/testing/integration/test_mqtt_budget.c" \
+    "$root/app_program/runtime_stats.c" -o "$work/test_junction_mqtt"
+"$work/test_junction_mqtt"
+PYTHONDONTWRITEBYTECODE=1 python3 "$root/testing/integration/test_dashboard_junction.py"
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
     "$root/testing/integration/test_line_classify.c" \
     "$root/app_program/robot_control.c" -o "$work/test_line_classify"
 "$work/test_line_classify"

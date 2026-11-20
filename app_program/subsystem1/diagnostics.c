@@ -56,19 +56,10 @@ static void print_record(const RobotDiagnostic *r)
         //     v[0], v[1], v[2], v[3], v[4], (UW)v[5], (UW)v[6], (UW)v[7],
         //     (UW)v[8], (UW)v[9]);
         break;
-    case DIAG_ENCODER_FAULT: {
-        static const char *const status[] = {
-            "NOT_READY", "OK", "CAPTURE_INVALID", "SNAPSHOT_BUSY"
-        };
-        const char *read = v[3] >= 0 && v[3] < 4 ? status[v[3]] : "UNKNOWN";
-        BOOL coherent = v[3] == ENCODER_READ_OK || v[3] == ENCODER_READ_CAPTURE_INVALID;
-        // tm_printf((UB*)"MOTOR: encoder feedback stop reason=%u (1 invalid, 2 stall, 3 wrong direction) t=%u ms valid=%u read=%s counters=%s invalid_left=%u invalid_right=%u count_left=%d count_right=%d\n",
-        //     (UW)v[0], (UW)v[1], (UW)v[2], read, coherent ? "VALID" : "UNAVAILABLE",
-        //     (UW)v[4], (UW)v[5], v[6], v[7]);
+    case DIAG_ENCODER_FAULT:
         tm_printf((UB*)"MOTOR: EncodeStopWhy=%u invalid_left=%u invalid_right=%u \n",
-            (UW)v[0], (UW)v[4], v[5]);
+            (UW)v[0], (UW)v[4], (UW)v[5]);
         break;
-    }
     case DIAG_OBSTACLE_BYPASS:
         // tm_printf((UB*)"BYPASS: %s side=%s%s%s out=%d mm pass=%d mm attempt=%u\n",
         //     bypass_phase_str((uint8_t)v[0]),

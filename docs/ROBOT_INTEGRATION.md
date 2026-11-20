@@ -25,9 +25,9 @@ The stop/recovery descriptions below apply with that switch enabled.
 
 | Requirement | Status in this firmware |
 |---|---|
-| FR1 autonomous, no remote navigation | ✅ MQTT is publish-only (subscription removed). No input changes motion. |
+| FR1 autonomous, no remote navigation | Normal firmware is publish-only. The separately named `JUNCTION_TEST=1` track-test firmware is an explicit exception, not a competition build. |
 | FR2 line following | ✅ ADC targets 2 ms (GP26/27 steering, GP28 barcode), motor/P-steering control at 10 ms. Slow profile: 12% cruise, 24–26% sharp outer. **Speed is duty %, not cm/s** (no encoders). |
-| FR3/FR4 barcode + turns | ⚠️ GP28 forward Code 39 reader + buffered serial diagnostics implemented; barcode-directed turns/finish remain unimplemented. See [barcode debugging](BARCODE_DEBUG.md). |
+| FR3/FR4 barcode + turns | GP28 decodes single-character Code 39 route markers. A mapped scan is used once at the next marked junction. See [setup and testing](#barcode-junction-instructions). |
 | FR5/FR6 hump detect/height | ⚠️ IMU-only front-ball rise/return: no motor commands/status, encoder, speed or distance inputs. Preset rest=1.90°, 10 mm=9.60°, 23 mm=16.34° with continuous calibrated interpolation. IMU debug off; one Serial `RAMP: detected; max height=...` result on each valid return to level. Short acceleration outliers yield flagged estimates; hard faults recover after 1 s healthy/level even while driving. Confirm heights after flashing. See [calibration](../app_program/subsystem4/README.md). |
 | FR7 obstacle ≥30 cm | ✅ HC-SR04 (currently configured GP0/GP1; wiring selection preserved), median filter, BLOCKED ≤30 cm → obstacle hold until fresh CLEAR. |
 | FR8–FR10 scan, bypass, reacquire | ⚠️ Servo scan exists; automatic obstacle scans are disabled pending stopped acknowledgement. Bypass/reacquisition are not implemented. |
@@ -187,63 +187,52 @@ also be visible to broker subscribers.
 
 Build and flash with `bash tools/vscode/build.sh NET=lwip MQTT=1` as above.
 
-## Code 39 barcode reader
+## Barcode junction instructions
 
-GP28 now decodes **forward basic Code 39** independently of GP26/27 steering.
-Print standard `*TEXT*` symbols (start and stop asterisks, with a narrow white
-inter-character gap and at least ten narrow-element widths of white quiet
-zone before/after). Content supports `0–9`, `A–Z`, space, `- . $ / + %`;
-asterisks delimit the frame and are not included in the decoded result.
-Extended Code 39 escape sequences, reverse scans and Mod-43 checksum
-validation/removal are not implemented. If the printer adds a checksum,
-it will currently be returned as an ordinary data character.
+Edit [`config/barcode_routes.def`](../config/barcode_routes.def). The default
+map is `L` → left, `R` → right, `U` → U-turn, `F` → forward. Use unique basic
+Code 39 data characters (`A–Z`, `0–9`, space or `- . $ / + %`). For example:
 
-Decoded text is published as plain text on **`robot/IS01/barcode`**, e.g.
-`A1` for `*A1*`. It is also logged as `BARCODE: Code39 A1` on `robot/IS01/log`.
-A bounded four-result queue preserves scan events while disconnected until
-full; MQTT output-buffer backpressure retries a pending result. Publishing
-uses QoS 0, no retain, so delivery is best-effort. Subscribe before scanning.
-No motor/turn/finish action is taken based on barcode text.
-
-GP28 needs valid WHITE/BLACK calibration (at least 200 ADC counts contrast),
-the battery-sense link disconnected, and stable traversal speed. The decoder
-uses calibrated 40%/60% hysteresis and rejects poorly separated narrow/wide
-widths, missing framing, oversize payloads (>32 characters), sampling gaps
->20 ms and narrow elements shorter than 15 ms. At the current 5 ms sampling
-period, make bars wide enough or traverse slowly enough to obtain at least
-three samples per narrow element (preferably more). Printing a larger barcode
-is safer than assuming this polling implementation can read tiny fast bars.
-Barcode calibration failure disables decoding only; steering stays independent.
-
-### Barcode sensor diagnostics
-
-`ROBOT_BARCODE_DEBUG=1` in `app_program/robot_config.h` enables buffered black-bar
-measurements on serial and `robot/IS01/log`, for example:
-
-```text
-BC: raw=3200 bar=20000 us SHORT narrow=20000 us
-BC: raw=3250 bar=60000 us LONG narrow=20000 us
+```c
+ROBOT_BARCODE_ROUTE('A', RIGHT)
 ```
 
-`raw` is the last GP28 sample inside the black bar. `bar` is its measured
-black duration, not physical length; consistent traversal speed is required.
-`narrow` is the timing reference from the most recent valid Code 39 character.
-Before that reference exists, bars print `UNKNOWN` with `narrow=0`.
-`UNKNOWN` can also mean a width outside the accepted narrow/wide bands.
-`TOO_FAST` means a detected bar shorter than 15 ms. Pulses entirely between
-samples cannot be seen or logged. A complete bar is logged when GP28 returns
-to white; a stationary sensor on black does not generate repeated bar records.
-The occasional `BC: GP28 raw=...` heartbeat helps check the sensor even when
-there are no detected edges. Compare it with startup WHITE/BLACK calibration.
+Rebuild with `make -C build_make -j8` after editing; refresh the dashboard to
+preview the same file. Before flashing the resulting
+`build_make/mtk3pico_smp1_usb_cdc_wifi_lwip_mqtt.uf2`, verify the ultrasonic
+pin profile in `app_program/subsystem5/s5_config.h`: `S5_BENCH=1` uses GP0/GP1,
+whereas the team robot's GP6/GP7 wiring requires `S5_BENCH=0` and a rebuild.
+Route execution does not need Wi-Fi or MQTT. See the
+[dashboard test card](../tools/dashboard/README.md#test-a-barcode-instruction).
 
-The sensor task only queues records; the low-priority logger prints at most
-eight bars per second, with 32 queue slots. A drop notice indicates omitted
-diagnostics, not necessarily failed decoding. Set `ROBOT_BARCODE_DEBUG=0` after
-bring-up to restore quieter logging. The decoder remains active either way.
+GP28 must read a complete **forward** single-character frame (e.g. `*L*`,
+without a checksum) and its white margins. Wheel distance is used instead of
+wall time so short pauses don't stretch bars. Keep GP28 calibrated and its
+barcode below the sensor at the right height. Confirmed scans also log
+`BARCODE: Code39 X` on USB serial. Diagnostic guesses from the raw ADC stream
+do not trigger instructions.
 
-Run `CC=gcc bash tools/test_robot.sh` for synthetic timing/framing tests.
-Real barcode dimensions, sensor optics, timing jitter and decoding accuracy
-still require on-robot validation.
+The first mapped scan waits for the next new junction (both GP26 and GP27 on
+black); a single-sensor edge is not a junction. If the scan completes while
+already on a crossing it applies to the following one. The robot drives onto
+the crossing before a 90° turn, 180° U-turn, or straight exit, and uses the
+instruction once. Place the barcode and its entire quiet margin before the
+junction, in GP28's path only. Allow enough space to turn on the selected
+branch: both steering sensors seeing white cannot distinguish a centred line
+from an absent one.
+
+Measure `ROBOT_ROUTE_ENTRY_MM` in `app_program/robot_config.h` from the GP26/27
+sensing line to the wheel axle (70 mm is an initial value), and verify pivot
+angles on a clear test track before normal use. Routes require valid encoders
+and the ultrasonic stop checks. An obstacle or fault cancels a pending route;
+if it interrupts entry or a turn, the route aborts and does not resume. A route
+abort holds the robot stopped; inspect it before resetting. For host tests,
+run `bash tools/test_robot.sh`.
+
+For manual junction tests without a printed code, see the
+[dashboard test setup](../tools/dashboard/README.md#set-the-next-junction-manually).
+It requires the separate test build and authenticated broker. A manual choice
+uses the same junction detector and motion/obstacle safety checks as a barcode.
 
 ## Tests
 

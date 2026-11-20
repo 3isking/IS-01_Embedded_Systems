@@ -4,7 +4,7 @@
  * consumption/publishing ONLY in the owning WiFi task (no tkernel.h here). */
 /* tools/test_robot.sh checks that worst-case status JSON (every %u/%d at
  * maximum width, plus NUL) fits this bound because tm_sprintf is unbounded. */
-#define TELEM_JSON_MAX 512
+#define TELEM_JSON_MAX 640
 #define TELEM_EVENT_JSON_MAX 128
 #define TELEM_BARCODE_JSON_MAX 512
 #define TELEM_BARCODE_ADC_JSON_MAX 512

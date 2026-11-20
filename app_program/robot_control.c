@@ -1,5 +1,7 @@
 #include "robot_model.h"
 #include "robot_config.h"
+#include "subsystem2/junction_route.h"
+#include <stddef.h>
 
 _Static_assert(ROBOT_BASE_DUTY > 0 && ROBOT_SHARP_OUTER_DUTY > ROBOT_BASE_DUTY &&
                ROBOT_SHARP_OUTER_DUTY + ROBOT_SHARP_BOOST_MAX <= 100 &&
@@ -30,6 +32,15 @@ static RobotDecision stopped(uint8_t mode, uint8_t causes)
 RobotDecision robot_control_step(RobotControl *c, const RobotSnapshot *s,
                                 uint32_t now, bool enabled)
 {
+    return robot_control_with_wheels(c, s, now, enabled, NULL);
+}
+
+RobotDecision robot_control_with_wheels(RobotControl *c, const RobotSnapshot *s,
+                                       uint32_t now, bool enabled, const RobotWheels *wheels)
+{
+#if !ROBOT_BARCODE_ROUTE_AVAILABLE
+    (void)wheels;
+#endif
 #if ROBOT_STRAIGHT_TEST
     /* Explicit no-line bench mode. No line task is running: ignore only its
      * inputs, retaining all range, motor and system safety checks below. */
@@ -52,14 +63,22 @@ RobotDecision robot_control_step(RobotControl *c, const RobotSnapshot *s,
     s = &without_range;
     c->latched &= (uint8_t)~ROBOT_FAULT_RANGE;
 #endif
+#if ROBOT_BARCODE_ROUTE_AVAILABLE
+    const JunctionRequest *manual = NULL;
+#if ROBOT_MANUAL_JUNCTION_AVAILABLE
+    manual = junction_route_manual_input(&c->route, s, now);
+#endif
+#endif
     c->latched |= s->stop_latched;
     c->latched |= s->faults & (ROBOT_FAULT_MOTOR | ROBOT_FAULT_SYSTEM);
     if (c->latched & ~ROBOT_SENSOR_FAULTS) {
         c->recovery_pending = false;
+        junction_route_interrupt(&c->route);
         return stopped(ROBOT_FAULT_STOP, c->latched);
     }
     if (!enabled) {
         c->recovery_pending = false;
+        junction_route_interrupt(&c->route);
         return stopped(ROBOT_DISARMED, 0);
     }
 
@@ -110,6 +129,7 @@ RobotDecision robot_control_step(RobotControl *c, const RobotSnapshot *s,
             }
         }
         c->recovery_checked = now;
+        junction_route_interrupt(&c->route);
         return stopped(ROBOT_FAULT_STOP, c->latched);
     }
 
@@ -123,7 +143,10 @@ RobotDecision robot_control_step(RobotControl *c, const RobotSnapshot *s,
             c->ready_pending = true;
             c->ready_since = now;
         } else if (now - c->ready_since >= ROBOT_START_DWELL_MS) c->started = true;
-        if (!c->started) return stopped(ROBOT_INITIALISING, 0);
+        if (!c->started) {
+            junction_route_interrupt(&c->route);
+            return stopped(ROBOT_INITIALISING, 0);
+        }
     }
 
     /* A stale BLOCKED sample still holds at zero duty; only fresh CLEAR
@@ -145,12 +168,21 @@ RobotDecision robot_control_step(RobotControl *c, const RobotSnapshot *s,
         if (now - c->lost_since >= ROBOT_LINE_LOSS_MS) c->latched |= ROBOT_FAULT_LINE;
     } else c->lost_pending = false;
 
-    if (c->latched) return stopped(ROBOT_FAULT_STOP, c->latched);
+    if (c->latched) {
+        junction_route_interrupt(&c->route);
+        return stopped(ROBOT_FAULT_STOP, c->latched);
+    }
     if (s->range.state != ROBOT_RANGE_CLEAR) {
         c->obstacle = true;
+        junction_route_interrupt(&c->route);
         return stopped(ROBOT_OBSTACLE_HOLD, 0);
     }
     c->obstacle = false;
+#if ROBOT_BARCODE_ROUTE_AVAILABLE
+    RobotDecision route_decision;
+    if (junction_route_step(c, &s->line, wheels, manual, now, &route_decision))
+        return route_decision;
+#endif
     if (line_valid && c->crossing_pending) {
         /* Ignore the short trailing side-branch edge after both-black. */
         if (now - c->crossing_last_black < ROBOT_CROSSING_EXIT_MS &&

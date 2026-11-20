@@ -2,14 +2,15 @@
 
 ## Current path: raw timings, dashboard-side decoding
 
-The live `line_sensors.c` path now captures completed black/white durations in
-`barcode_capture.h`, with no on-robot SHORT/LONG or character guesses. Bounded
+For diagnostics, `line_sensors.c` captures completed black/white durations in
+`barcode_capture.h`, with no on-robot SHORT/LONG labels for that stream. Bounded
 telemetry batches are published to `robot/IS01/barcode/raw`. The dashboard
 reconstructs the ring and ranks A–Z templates forward/backward, optionally
 using `*LETTER*` markers. See [dashboard setup and timing schema](../tools/dashboard/README.md#raw-barcode-capture-and-guessing).
 Run `bash tools/test_barcode.sh` and `python3 tools/dashboard/dashboard.py`.
-`code39.h` is retained only as the legacy decoder/reference and for its tests;
-it is no longer called by live acquisition.
+Separately, GP28 feeds `code39.h` in wheel-distance units for onboard,
+single-character [junction instructions](ROBOT_INTEGRATION.md#barcode-junction-instructions).
+That decoder is independent of both dashboard diagnostic streams.
 
 The same task also streams GP28's raw ADC values (averaged to 250 Hz) on
 `robot/IS01/barcode/adc`, because the thresholds miss narrow bars that only

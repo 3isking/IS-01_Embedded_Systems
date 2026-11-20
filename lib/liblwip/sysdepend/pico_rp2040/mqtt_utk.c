@@ -10,7 +10,8 @@
  *	polling that task already does for DHCP and TCP -- nothing extra runs
  *	on any other task or core.
  *
- *	Integration: publish-only telemetry; inbound subscriptions are disabled.
+ *	Normal builds are publish-only. A junction-test image can receive one
+ *	bounded test request; the motor task alone decides whether to accept it.
  *
  *	This file does not include tk/tkernel.h or any pico-sdk/cyw43 header
  *	(unlike cyw43_utk.c and sys_arch.c), so it isn't subject to either
@@ -29,6 +30,18 @@
 #include <tm/tmonitor.h>
 #include "../../../../app_program/subsystem1/telemetry_net.h"
 #include "../../../../app_program/runtime_stats.h"
+#include "../../../../app_program/robot_config.h"
+#if ROBOT_MANUAL_JUNCTION_AVAILABLE
+#include "../../../../app_program/subsystem2/junction_manual.h"
+#include <stdbool.h>
+#include <string.h>
+#endif
+
+#if defined(MQTT_USERNAME) && defined(MQTT_PASSWORD)
+#define MQTT_HAS_LOGIN 1
+#else
+#define MQTT_HAS_LOGIN 0
+#endif
 
 #define MQTT_UTK_HEARTBEAT_MS   1000	/* 1 Hz heartbeat */
 #define MQTT_UTK_KEEPALIVE_S    60
@@ -187,10 +200,71 @@ static void retry_timeout(void *arg)
 	mqtt_utk_start();
 }
 
+#if ROBOT_MANUAL_JUNCTION_AVAILABLE
+static uint8_t manual_payload[JUNCTION_MANUAL_BYTES];
+static unsigned manual_used;
+static bool manual_accept;
+
+static void manual_publish_begin(void *arg, const char *topic, u32_t length)
+{
+	(void)arg;
+	manual_used = 0;
+	manual_accept = junction_manual_session() && length == sizeof(manual_payload) &&
+	                !strcmp(topic, JUNCTION_MANUAL_TOPIC);
+}
+
+static void manual_publish_data(void *arg, const u8_t *data, u16_t length, u8_t flags)
+{
+	(void)arg;
+	if (!manual_accept || length > sizeof(manual_payload) - manual_used) {
+		manual_accept = false;
+		return;
+	}
+	if (length) memcpy(manual_payload + manual_used, data, length);
+	manual_used += length;
+	if (flags & MQTT_DATA_FLAG_LAST) {
+		manual_accept = false;
+		if (manual_used == sizeof(manual_payload)) junction_manual_receive(manual_payload);
+	}
+}
+
+static void manual_subscribed(void *arg, err_t result)
+{
+	(void)arg;
+	/* Refresh on every successful subscription. Old/retained messages will
+	 * not know this session. Authorization is the broker ACL, not this ID. */
+	if (result == ERR_OK) junction_manual_set_session(LWIP_RAND());
+}
+
+static void manual_subscribe(mqtt_client_t *c)
+{
+#if MQTT_HAS_LOGIN
+	const char *user = MQTT_USERNAME, *password = MQTT_PASSWORD;
+	if (user[0] && password[0]) {
+		mqtt_set_inpub_callback(c, manual_publish_begin, manual_publish_data, NULL);
+		if (mqtt_subscribe(c, JUNCTION_MANUAL_TOPIC, 0, manual_subscribed, NULL) != ERR_OK)
+			telem_net_publish_failed();
+		return;
+	}
+#else
+	(void)c;
+	(void)manual_publish_begin;
+	(void)manual_publish_data;
+	(void)manual_subscribed;
+#endif
+	tm_printf((UB*)"mqtt: junction test locked: configure MQTT_USERNAME and MQTT_PASSWORD\n");
+}
+#endif
+
 static void connection_cb(mqtt_client_t *c, void *arg, mqtt_connection_status_t status)
 {
-	(void)c;
 	(void)arg;
+#if ROBOT_MANUAL_JUNCTION_AVAILABLE
+	junction_manual_set_session(0);
+	manual_accept = false;
+#else
+	(void)c;
+#endif
 
 	if(status == MQTT_CONNECT_ACCEPTED) {
 		/* No longer *connecting* -- clear the guard so that if this
@@ -201,9 +275,10 @@ static void connection_cb(mqtt_client_t *c, void *arg, mqtt_connection_status_t 
 
 		tm_printf((UB*)"mqtt: connected to " MQTT_BROKER_IP "\n");
 
-		/* Outbound only (FR1/A3): no subscription, so no MQTT message can
-		 * become a navigation or steering command during a run. */
 		telem_net_connected(1);
+#if ROBOT_MANUAL_JUNCTION_AVAILABLE
+		manual_subscribe(c);
+#endif
 
 		/* Drop any chain left over from a previous connection before
 		 * arming a new one. Each reconnect would otherwise add another
@@ -255,6 +330,10 @@ void mqtt_utk_start(void)
 
 	client_info.client_id = MQTT_CLIENT_ID;
 	client_info.keep_alive = MQTT_UTK_KEEPALIVE_S;
+#if MQTT_HAS_LOGIN
+	client_info.client_user = MQTT_USERNAME;
+	client_info.client_pass = MQTT_PASSWORD;
+#endif
 
 	connecting = 1;
 	err = mqtt_client_connect(client, &broker_addr, MQTT_BROKER_PORT,

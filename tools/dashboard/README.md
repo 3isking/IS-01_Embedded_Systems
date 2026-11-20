@@ -1,7 +1,8 @@
 # Robot health dashboard
 
 Live web page for the robot's vitals, fed by the MQTT telemetry the firmware
-already publishes. Read-only: it never sends anything to the robot.
+already publishes. Read-only by default; an opt-in local track test can set
+one next-junction instruction.
 
 ```
 robot (Pico W) --WiFi--> Mosquitto on the laptop <-- dashboard.py --> browser
@@ -19,15 +20,92 @@ Open <http://localhost:8080>. Python standard library only; no internet needed.
 |---|---|
 | `--demo` | fake robot data, no broker needed (to see the page) |
 | `--broker HOST --port N` | broker on another machine (default `127.0.0.1:1883`) |
-| `--username U --password P` | broker with authentication |
+| `--username U --password P` | broker login; `DASHBOARD_MQTT_PASSWORD` can supply the password instead |
+| `--junction-test` | enable the manual buttons on localhost, with authenticated MQTT |
 | `--http-host 0.0.0.0` | let other devices on the network open the page |
 | `--http-port N` | page port (default 8080) |
 
+## Test a barcode instruction
+
+The **Barcode junction instructions** card reads `config/barcode_routes.def`,
+the same map compiled into the firmware. Pick a character, click **Simulate
+scan**, then **Simulate next junction** to preview the one-shot action. This works
+with no broker and cannot move the robot. Refresh after editing the map; rebuild
+and flash the Pico before testing the new mapping on hardware.
+
+For a track test, click **Print test barcode** and print at 100%. Keep the white
+margins. Lay it flat in GP28's path (not over the steering sensors' tracks),
+with the scan arrow pointing toward the junction and room for the scan to
+complete before GP26/GP27 reach the crossing. The live status shows the Pico's
+last decoded character and whether the route is waiting, executing, complete,
+or aborted. The raw timing/ADC guesses below are diagnostics only.
+
+Firmware status JSON includes `route: [last, character, action, stage]`:
+characters are ASCII values (`0` means none); actions `0–4` are none, left,
+right, around, forward. Stages `0–7` are idle, waiting, entering, settling
+before turn, turning, settling after turn, done, and aborted. See
+[robot setup](../../docs/ROBOT_INTEGRATION.md#barcode-junction-instructions).
+
+## Set the next junction manually
+
+The **Set next junction** card offers **Left**, **Right**, **U-turn**,
+**Forward**, and **Clear queue**. A manual choice replaces the pending
+instruction (including a barcode instruction), but cannot change a turn
+already in progress. It does not start, steer, or stop the motors immediately.
+**Clear queue** is not an emergency stop.
+
+1. Use a private, trusted test network. Configure your Mosquitto broker with
+   `allow_anonymous false`, a password file, and an ACL. Use separate robot
+   and dashboard logins; only the dashboard should be able to write the
+   command topic. For example, the relevant ACL entries are:
+
+   ```text
+   user is01_robot
+   topic read is01-test/IS01/junction
+   topic write robot/IS01/#
+   topic write mtk3smp-pico/heartbeat
+
+   user is01_dashboard
+   topic read robot/IS01/#
+   topic write is01-test/IS01/junction
+   ```
+
+   The heartbeat topic must match `MQTT_TOPIC`. This firmware speaks plain MQTT,
+   so do not use this listener over an untrusted network or expose it publicly.
+2. Set `MQTT_USERNAME` and `MQTT_PASSWORD` for the robot in the gitignored
+   `config/wifi_secrets.h` along with the broker address. Build explicitly:
+
+   ```sh
+   make -C build_make JUNCTION_TEST=1 -j8
+   ```
+
+   Check the ultrasonic pin profile before flashing
+   `build_make/mtk3pico_smp1_usb_cdc_wifi_lwip_mqtt_junction_test.uf2`.
+   Without a broker login the test firmware remains publish-only.
+3. Stop the old dashboard. Set `DASHBOARD_MQTT_PASSWORD` to the dashboard
+   account's password in your environment, then run (use your broker IP):
+
+   ```sh
+   python3 tools/dashboard/dashboard.py --broker 10.108.10.178 --username is01_dashboard --junction-test
+   ```
+
+4. Open <http://localhost:8080>. On a clear test track, wait for the Pico to be
+   following a clear line, then click a button **before** the junction. The
+   card waits for the Pico to confirm; an HTTP response alone is not proof
+   that a move was queued. The route status labels accepted choices `Manual`.
+
+An unconsumed manual request expires after 30 s or when the Pico detects a
+broker disconnect. Obstacle/fault stops still cancel or abort the route. Use
+normal firmware and omit `--junction-test` after testing to restore read-only
+operation. The barcode simulations above remain usable without MQTT.
+
 ## The robot must be able to reach the broker
 
-- `MQTT_BROKER_IP` in `config/wifi_secrets.h` must be the laptop's IP address on
-  the shared network. It changes when the network does: check with `ipconfig`.
-- Mosquitto 2.x only listens on localhost by default. `mosquitto.conf` needs:
+- `MQTT_BROKER_IP` in `config/wifi_secrets.h` must be the broker machine's IP
+  address reachable from the Pico on your network.
+- Mosquitto 2.x only listens on localhost by default. A telemetry-only isolated
+  bench network can use the configuration below. For manual instructions,
+  use the authenticated listener and ACL above instead.
 
   ```
   listener 1883 0.0.0.0
@@ -55,8 +133,8 @@ reboots that happen while the dashboard is running are seen.
 
 ## Raw barcode capture and guessing
 
-GP28 still uses calibrated black/white hysteresis, but the live firmware no
-longer guesses narrow/wide or characters. It keeps a 384-entry run ring and
+For diagnostics GP28 uses calibrated black/white hysteresis, separate from
+the Pico's route decoder. It keeps a 384-entry run ring and
 hands off up to 12 durations per batch, normally every 200 ms. Acquisition never
 waits for WiFi, JSON formatting or serial output. `ROBOT_BARCODE_DEBUG=0` does
 not disable timing telemetry. Only **completed** runs are transmitted: the
@@ -97,8 +175,8 @@ Fits with error above 35%, wide/narrow outside 1.7–4, or optical bias over hal
 a narrow width are rejected. These are dashboard-only heuristic limits.
 Without markers, e.g. forward Q and backward W have identical widths; both
 are shown. Uniform/invalid timings may produce no candidate. Variable scan
-speed, noise and missed edges can still produce wrong guesses. No barcode
-result is sent back to the robot or used for navigation.
+speed, noise and missed edges can still produce wrong guesses. No dashboard
+barcode result is sent back to the robot or used for navigation.
 
 ## Raw ADC stream: narrow bars the thresholds miss
 

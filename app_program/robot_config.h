@@ -4,7 +4,7 @@
 /* Integration defaults. Review docs/ROBOT_INTEGRATION.md BEFORE enabling drive.
  * TEST=1 always inhibits motor output, regardless of this setting.
  * Enabling drive arms automatically after calibration + healthy startup dwell;
- * a local power/reset starts a new run. There is no remote navigation input. */
+ * a local power/reset starts a new run. Normal builds have no remote input. */
 /* Temporary stationary HC-SR04 debug session. Only subsystem 5 is started.
  * Set this to 0 to restore integrated startup; drive stays separately inhibited. */
 #define ROBOT_ULTRASONIC_DEBUG_ONLY 0
@@ -79,6 +79,35 @@
  * GP26/GP27 steering thresholds and all Code 39 checks stay unchanged. */
 #define ROBOT_BARCODE_BLACK_LEVEL 550 /* was 600: enter black more readily */
 #define ROBOT_BARCODE_WHITE_LEVEL 500 /* was 400: leave black more readily */
+/* Route scans use distance, not elapsed time, to cope with stop-go motion.
+ * These GP28 thresholds are independent of the diagnostic timing stream. */
+#ifndef ROBOT_BARCODE_ROUTE_ENABLE
+#define ROBOT_BARCODE_ROUTE_ENABLE 1 /* mapping: config/barcode_routes.def */
+#endif
+#define ROBOT_BARCODE_ROUTE_AVAILABLE (ROBOT_BARCODE_ROUTE_ENABLE && \
+    ROBOT_ENCODER_FEEDBACK_ENABLE && ROBOT_ULTRASONIC_STOP_ENABLE && \
+    !ROBOT_STRAIGHT_TEST && !ROBOT_MOTION_TEST)
+/* Explicit JUNCTION_TEST=1 build. Keep every route/drive safety gate. */
+#ifndef APP_JUNCTION_TEST
+#define APP_JUNCTION_TEST 0
+#endif
+#define ROBOT_MANUAL_JUNCTION_AVAILABLE (APP_JUNCTION_TEST && !APP_TEST && ROBOT_BARCODE_ROUTE_AVAILABLE && \
+    ROBOT_DRIVE_ENABLE && !ROBOT_ULTRASONIC_DEBUG_ONLY && \
+    !ROBOT_ENCODER_POWER_TEST && !ROBOT_ENCODER_CALIBRATION)
+#define ROBOT_MANUAL_ROUTE_MAX_MS 30000u /* discard unconsumed manual turns */
+#define ROBOT_ROUTE_BLACK_LEVEL 400
+#define ROBOT_ROUTE_WHITE_LEVEL 320
+#define ROBOT_ROUTE_SCAN_PAUSE_US 500000u
+/* GP26/27 detect a junction ahead of the axle. Measure this offset on the
+ * robot before track tests. FORWARD travels extra to clear the marking. */
+#define ROBOT_ROUTE_ENTRY_MM 70
+#define ROBOT_ROUTE_EXIT_MM 30
+#define ROBOT_ROUTE_CONFIRM_MS 20u
+#define ROBOT_ROUTE_TURN_DUTY 18
+#define ROBOT_ROUTE_ENTRY_TIMEOUT_MS 6000u
+#define ROBOT_ROUTE_TURN_TIMEOUT_MS 10000u
+#define ROBOT_ROUTE_SETTLE_MS 120u
+#define ROBOT_ROUTE_SETTLE_MAX_MS 1000u
 #define ROBOT_LINE_MAX_AGE_MS 60u
 #define ROBOT_RANGE_MAX_AGE_MS 350u /* >= S5_FAULT_MS (300 ms) + loop margin */
 #define ROBOT_LINE_LOSS_MS 300u

@@ -7,7 +7,7 @@
 static RobotSnapshot healthy(uint32_t now)
 {
     RobotSnapshot s = {0};
-    s.line = (RobotLine){now, {0}, 0, ROBOT_LINE_FOUND};
+    s.line = (RobotLine){.timestamp_ms = now, .state = ROBOT_LINE_FOUND};
     s.range = (RobotRange){now, 100, ROBOT_RANGE_CLEAR, 0};
     return s;
 }
