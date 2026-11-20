@@ -71,31 +71,28 @@ terrain_task (18, any)   ─┘          ▲    stop flag + tk_wup_tsk ──┘
 
 ## Steering and crossroads tuning
 
-GP26/GP27 straddle the tape; GP28 is barcode-only. Edge corrections now
-use a minimum 18% differential (36% outer / 0% inner at the weakest edge),
-with proportional gain 32. A 30% differential now engages a 52–57% outer /
-0% inner pivot immediately, rather than waiting for 60%. Sensor and motor
-periods are 5 ms (200 Hz); measure actual loop jitter on target.
-Outside the crossing exit hold, both-white restores 18% straight cruise.
+GP26/GP27 straddle the tape; GP28 is barcode-only. A one-sided edge steers
+immediately. When both steering sensors reach `ROBOT_IR_JUNCTION_LEVEL`
+(60% calibrated black), the current motor tick commits the pending junction
+choice. A centred sample rearms detection; a one-sided trailing edge doesn't
+rearm it. Without a choice, the robot travels straight on both-black for at
+most `ROBOT_CROSSING_MAX_MS`. Startup and fault recovery still require FOUND.
+There is no decision timer. The stop to let the wheels settle before reversing
+is part of the manoeuvre, not a wait to choose a direction.
 
-A new one-sided edge starts `ROBOT_JUNCTION_OBSERVE_MS` (300 ms) of straight
-cruise before steering is allowed. This gives the other sensor time to reach
-a junction crossbar. Both-black during observation cancels the pending turn
-and immediately enters straight crossing; there is no stopped junction pause.
-If the edge remains one-sided for 300 ms, normal steering resumes. Centring
-resets observation. This also delays real bends: the two sensors cannot know
-whether the initial edge is a curve or a junction. Validate on tight bends.
-Safety checks continue every cycle; the delay is not a blocking sleep.
-Both-black drives straight at cruise for at most
-`ROBOT_CROSSING_MAX_MS` (250 ms). Persistent black then
-holds zero output until a fresh FOUND reading; it does not repeatedly retry.
-On exit, a 40 ms straight hold from the last both-black observation prevents
-brief trailing side-branch edges from commanding a turn. This hold never
-extends the 250 ms crossing allowance and never overrides stop checks.
-Startup and sensor-fault recovery still require FOUND, not both-black.
-Two sensors cannot distinguish a crossroads from every wide bend or finish
-mark. Test crossroads and wide bends at low speed; adjust the timeout to
-measured crossing time, not an assumed distance (there are no encoders).
+Two sensors cannot distinguish a crossroads from every wide bend or infer
+which exits exist. Use a marker wide enough to cover both GP26 and GP27 at
+once, and a real branch in the test direction.
+
+### First junction only (no barcode or dashboard)
+
+Run `make -C build_make IR_JUNCTION=right -j8` to produce a separate
+`*_ir_right.uf2`, or use `IR_JUNCTION=left`. This profile follows the line,
+commits at the first both-black junction, drives the axle onto it, turns 90°,
+and stops until reset. Barcode instructions, MQTT commands, automatic obstacle
+bypass, and automatic fault reboot are not part of this test. Verify the
+`S5_BENCH` ultrasonic pins and `ROBOT_ROUTE_ENTRY_MM` before flashing, and
+start on a clear approach, not on the junction.
 
 ## Bring-up checklist (do in order)
 

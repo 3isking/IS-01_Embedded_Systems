@@ -21,12 +21,16 @@ static void nav_status_task(INT stacd, void *exinf)
     (void)stacd; (void)exinf;
     static const char *const modes[] = {
         "INITIALISING", "DISARMED", "FOLLOWING", "LINE_WAIT", "OBSTACLE_HOLD", "FAULT_STOP",
-        "BYPASSING", "JUNCTION"
+        "BYPASSING", "JUNCTION", "JUNCTION_DONE"
     };
     static const char *const lines[] = {"INIT", "FOUND", "LOST", "BOTH_BLACK", "FAULT"};
     static const char *const ranges[] = {"INIT", "CLEAR", "BLOCKED", "FAULT"};
     tm_printf((UB*)"FIRMWARE: lightweight-telemetry-v5 encoder-bypass-option built %s %s debug=%u sample=%u ms\n",
               __DATE__, __TIME__, (UINT)ROBOT_BARCODE_DEBUG, (UINT)ROBOT_LINE_PERIOD_MS);
+#if APP_IR_JUNCTION
+    tm_printf((UB*)"IR JUNCTION TEST: %s at first both-black marker, then stop until reset.\n",
+              APP_IR_JUNCTION == ROUTE_LEFT ? "LEFT" : "RIGHT");
+#endif
     tm_printf((UB*)"DRIVE: slow profile cruise=%u steer_trim=%u sharp=%u boost=%u (PWM percent)\n",
               (UINT)ROBOT_BASE_DUTY, (UINT)ROBOT_STEER_DUTY,
               (UINT)ROBOT_SHARP_OUTER_DUTY, (UINT)ROBOT_SHARP_BOOST_MAX);

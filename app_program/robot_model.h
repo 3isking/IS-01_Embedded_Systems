@@ -22,7 +22,7 @@ enum {
     ROBOT_INITIALISING, ROBOT_DISARMED, ROBOT_FOLLOWING,
     ROBOT_LINE_WAIT, ROBOT_OBSTACLE_HOLD, ROBOT_FAULT_STOP,
     ROBOT_BYPASSING, /* driving around an obstacle (subsystem2/obstacle_bypass.h) */
-    ROBOT_JUNCTION
+    ROBOT_JUNCTION, ROBOT_JUNCTION_DONE /* one-shot IR test, remains stopped */
 };
 enum { ROBOT_LINE_INIT, ROBOT_LINE_FOUND, ROBOT_LINE_LOST,
        ROBOT_LINE_AMBIGUOUS, ROBOT_LINE_FAULT };
@@ -91,18 +91,16 @@ typedef struct { int32_t left, right; bool valid; } RobotWheels;
 
 typedef struct {
     RobotRouteStatus status;
-    uint32_t seen_seq, since, sample_ms, still_since;
+    uint32_t seen_seq, since, still_since;
     int32_t origin[2], target[2];
-    bool candidate, resync;
+    bool resync;
     uint32_t manual_session, manual_id, manual_stamp, manual_since;
     uint8_t manual_result;
 } RobotRoute;
 
 typedef struct {
-    uint32_t ready_since, lost_since, crossing_since, crossing_last_black;
-    bool crossing_pending;
-    uint32_t edge_since;
-    bool edge_pending;
+    uint32_t ready_since, lost_since, crossing_since;
+    bool crossing_pending; /* one crossing until steering sensors centre again */
     uint32_t recovery_since, recovery_checked, recovery_range_timestamp;
     uint8_t recovery_samples;
     bool recovery_pending;

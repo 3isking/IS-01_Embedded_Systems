@@ -52,7 +52,6 @@ static void bypass_handover(RobotControl *c)
 {
     c->obstacle = false;
     c->lost_pending = false;
-    c->edge_pending = false;
     c->crossing_pending = false;
     c->last_error = 0;
     c->turn_ticks = 0;
@@ -212,11 +211,6 @@ void motor_task(INT stacd, void *exinf)
                     if (bypass.phase == BP_DONE) {
                         bypass_failures = 0;
                         bypass_off_line = false; /* ALIGN brought a sensor onto the tape */
-                        /* Steer onto the line at once: skip the follower's
-                         * straight "junction observe" pause, which would
-                         * carry the robot off the tape at an angle. */
-                        control.edge_pending = true;
-                        control.edge_since = now - ROBOT_JUNCTION_OBSERVE_MS;
                     } else {
                         ++bypass_failures;
                         /* Aborted beside the line: both sensors white reads as

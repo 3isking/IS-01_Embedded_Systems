@@ -16,6 +16,8 @@ _Static_assert(ROBOT_STEER_DIRECTION == 1 || ROBOT_STEER_DIRECTION == -1,
                "ROBOT_STEER_DIRECTION must be +1 or -1");
 _Static_assert(ROBOT_MIN_MOVING_DUTY > 0 && ROBOT_MIN_MOVING_DUTY <= ROBOT_BASE_DUTY,
                "Base duty must be able to move a wheel");
+_Static_assert(ROBOT_IR_JUNCTION_LEVEL > 150 && ROBOT_IR_JUNCTION_LEVEL <= 1000,
+               "Junction threshold must be above the steering deadband");
 
 /* Never command a wheel into its dead band: it would not turn, and the
  * encoder stall check would treat that as a motor fault. */
@@ -38,7 +40,7 @@ RobotDecision robot_control_step(RobotControl *c, const RobotSnapshot *s,
 RobotDecision robot_control_with_wheels(RobotControl *c, const RobotSnapshot *s,
                                        uint32_t now, bool enabled, const RobotWheels *wheels)
 {
-#if !ROBOT_BARCODE_ROUTE_AVAILABLE
+#if !ROBOT_JUNCTION_AVAILABLE
     (void)wheels;
 #endif
 #if ROBOT_STRAIGHT_TEST
@@ -63,7 +65,7 @@ RobotDecision robot_control_with_wheels(RobotControl *c, const RobotSnapshot *s,
     s = &without_range;
     c->latched &= (uint8_t)~ROBOT_FAULT_RANGE;
 #endif
-#if ROBOT_BARCODE_ROUTE_AVAILABLE
+#if ROBOT_JUNCTION_AVAILABLE
     const JunctionRequest *manual = NULL;
 #if ROBOT_MANUAL_JUNCTION_AVAILABLE
     manual = junction_route_manual_input(&c->route, s, now);
@@ -178,18 +180,19 @@ RobotDecision robot_control_with_wheels(RobotControl *c, const RobotSnapshot *s,
         return stopped(ROBOT_OBSTACLE_HOLD, 0);
     }
     c->obstacle = false;
-#if ROBOT_BARCODE_ROUTE_AVAILABLE
+    /* Classify on this motor tick, with no confirmation or steering timer.
+     * Rearm on a centred sample, not on a trailing single-sensor edge. */
+    if (line_valid && s->line.error == 0) c->crossing_pending = false;
+    bool new_junction = line_both_black && !c->crossing_pending;
+    if (new_junction) {
+        c->crossing_pending = true;
+        c->crossing_since = now;
+    }
+#if ROBOT_JUNCTION_AVAILABLE
     RobotDecision route_decision;
-    if (junction_route_step(c, &s->line, wheels, manual, now, &route_decision))
+    if (junction_route_step(c, &s->line, wheels, manual, now, new_junction, &route_decision))
         return route_decision;
 #endif
-    if (line_valid && c->crossing_pending) {
-        /* Ignore the short trailing side-branch edge after both-black. */
-        if (now - c->crossing_last_black < ROBOT_CROSSING_EXIT_MS &&
-            now - c->crossing_since < ROBOT_CROSSING_MAX_MS)
-            return (RobotDecision){ROBOT_BASE_DUTY, ROBOT_BASE_DUTY, ROBOT_FOLLOWING, 0};
-        c->crossing_pending = false;
-    }
     int16_t prev_error = c->last_error;
     int steer_error = s->line.error;
     if (line_both_black) {
@@ -198,12 +201,6 @@ RobotDecision robot_control_with_wheels(RobotControl *c, const RobotSnapshot *s,
          * blind travel on a wide marking and require it to clear to retry. */
         c->last_error = 0;
         c->turn_ticks = 0;
-        c->edge_pending = false;
-        if (!c->crossing_pending) {
-            c->crossing_pending = true;
-            c->crossing_since = now;
-        }
-        c->crossing_last_black = now;
         if (now - c->crossing_since >= ROBOT_CROSSING_MAX_MS)
             return stopped(ROBOT_LINE_WAIT, 0);
         return (RobotDecision){ROBOT_BASE_DUTY, ROBOT_BASE_DUTY, ROBOT_FOLLOWING, 0};
@@ -212,22 +209,6 @@ RobotDecision robot_control_with_wheels(RobotControl *c, const RobotSnapshot *s,
         return stopped(ROBOT_LINE_WAIT, 0);
     } else {
         c->last_error = s->line.error;
-    }
-    /* One sensor can reach a crossbar before the other. Observe while moving
-     * straight, before committing to a turn. Do not restart on sign changes:
-     * a persistent real bend must eventually get steering authority. */
-    if (steer_error == 0) {
-        c->edge_pending = false;
-    } else {
-        if (!c->edge_pending) {
-            c->edge_pending = true;
-            c->edge_since = now;
-        }
-        if (now - c->edge_since < ROBOT_JUNCTION_OBSERVE_MS) {
-            c->last_error = 0;
-            c->turn_ticks = 0;
-            return (RobotDecision){ROBOT_BASE_DUTY, ROBOT_BASE_DUTY, ROBOT_FOLLOWING, 0};
-        }
     }
     if (prev_error != 0 && ((steer_error < 0) != (prev_error < 0)))
         c->turn_ticks = 0;
@@ -280,8 +261,8 @@ uint8_t robot_line_classify(const uint16_t raw[3], const uint16_t white[3],
         else if (delta >= contrast) value[i] = 1000;
         else value[i] = delta * 1000 / contrast;
     }
-    bool left_black = value[0] >= 600;
-    bool right_black = value[1] >= 600;
+    bool left_black = value[0] >= ROBOT_IR_JUNCTION_LEVEL;
+    bool right_black = value[1] >= ROBOT_IR_JUNCTION_LEVEL;
     if (left_black && right_black)
         return ROBOT_LINE_AMBIGUOUS; /* junction/wide marking: bounded crossing */
     /* Proportional steering above a 15% white deadband so edge grazing curves

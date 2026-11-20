@@ -14,19 +14,18 @@ static inline void junction_route_interrupt(RobotRoute *r)
 {
     if (junction_route_active(r)) r->status.stage = ROUTE_ABORTED;
     else if (r->status.stage == ROUTE_WAIT) r->status = (RobotRouteStatus){0};
-    r->candidate = false;
     r->resync = true;
 }
 
-#if ROBOT_BARCODE_ROUTE_AVAILABLE
+#if ROBOT_JUNCTION_AVAILABLE
 #include "encoder_odometry.h"
 
 _Static_assert(ROBOT_ROUTE_ENTRY_MM > 0 && ROBOT_ROUTE_EXIT_MM >= 0 &&
-    ROBOT_ROUTE_CONFIRM_MS > 0 && ROBOT_ROUTE_CONFIRM_MS < ROBOT_CROSSING_MAX_MS &&
     ROBOT_ROUTE_TURN_DUTY >= ROBOT_MIN_MOVING_DUTY && ROBOT_ROUTE_TURN_DUTY <= 100 &&
     ROBOT_ROUTE_SETTLE_MS > 0 && ROBOT_ROUTE_SETTLE_MS < ROBOT_ROUTE_SETTLE_MAX_MS,
     "Invalid junction motion configuration");
 
+#if ROBOT_BARCODE_ROUTE_AVAILABLE
 static inline uint8_t junction_route_action(uint8_t c)
 {
     switch (c) {
@@ -42,6 +41,8 @@ static inline uint8_t junction_route_action(uint8_t c)
     default: return ROUTE_NONE;
     }
 }
+
+#endif
 
 static inline RobotDecision junction_route_abort(RobotRoute *r)
 {
@@ -59,7 +60,7 @@ static inline void junction_route_settle(RobotRoute *r, uint8_t stage, uint32_t 
 }
 
 static inline bool junction_route_finish(RobotControl *c, const RobotLine *line,
-                                         uint32_t now, RobotDecision *out)
+                                         RobotDecision *out)
 {
     if (line->state == ROBOT_LINE_AMBIGUOUS) {
         /* A wide/uncleared marking: don't blindly drive off the junction. */
@@ -67,12 +68,14 @@ static inline bool junction_route_finish(RobotControl *c, const RobotLine *line,
         return true;
     }
     c->route.status.stage = ROUTE_DONE;
-    c->crossing_pending = false;
     c->last_error = 0;
     c->turn_ticks = 0;
-    c->edge_pending = line->error != 0;
-    c->edge_since = now - ROBOT_JUNCTION_OBSERVE_MS; /* steer onto branch immediately */
+#if APP_IR_JUNCTION
+    *out = (RobotDecision){.mode = ROBOT_JUNCTION_DONE};
+    return true;
+#else
     return false;
+#endif
 }
 
 #if ROBOT_MANUAL_JUNCTION_AVAILABLE
@@ -86,7 +89,6 @@ static inline const JunctionRequest *junction_route_manual_input(RobotRoute *r,
         (r->manual_session != s->manual_session ||
          now - r->manual_since >= ROBOT_MANUAL_ROUTE_MAX_MS)) {
         r->status = (RobotRouteStatus){0};
-        r->candidate = false;
     }
     if (r->manual_session != s->manual_session) {
         r->manual_session = s->manual_session;
@@ -110,7 +112,7 @@ static inline const JunctionRequest *junction_route_manual_input(RobotRoute *r,
  * Both-black is the existing junction marker; a single-sensor edge isn't one. */
 static inline bool junction_route_step(RobotControl *c, const RobotLine *line,
                                       const RobotWheels *w, const JunctionRequest *manual,
-                                      uint32_t now, RobotDecision *out)
+                                      uint32_t now, bool new_junction, RobotDecision *out)
 {
     RobotRoute *r = &c->route;
     if (!w || !w->valid || (line->state != ROBOT_LINE_FOUND &&
@@ -120,12 +122,26 @@ static inline bool junction_route_step(RobotControl *c, const RobotLine *line,
         *out = (RobotDecision){.mode = ROBOT_LINE_WAIT};
         return true;
     }
+#if APP_IR_JUNCTION
+    if (r->status.stage == ROUTE_DONE) {
+        *out = (RobotDecision){.mode = ROBOT_JUNCTION_DONE};
+        return true;
+    }
+    if (new_junction && !junction_route_active(r)) {
+        r->status = (RobotRouteStatus){0, APP_IR_JUNCTION, ROUTE_WAIT};
+        if (!w || !w->valid) {
+            r->status.stage = ROUTE_ABORTED;
+            *out = (RobotDecision){.mode = ROBOT_LINE_WAIT};
+            return true;
+        }
+    }
+#endif
 #if ROBOT_MANUAL_JUNCTION_AVAILABLE
     if (manual && w && w->valid && line->state == ROBOT_LINE_FOUND && !c->crossing_pending &&
         !junction_route_active(r)) {
         /* Explicit operator choice replaces anything still queued, but never
          * changes the route during entry/turn. A same-tick barcode loses. */
-        r->candidate = r->resync = false;
+        r->resync = false;
         r->seen_seq = line->barcode_seq;
         r->manual_since = now;
         if (manual->action) {
@@ -140,10 +156,10 @@ static inline bool junction_route_step(RobotControl *c, const RobotLine *line,
 #else
     (void)manual;
 #endif
+#if ROBOT_BARCODE_ROUTE_AVAILABLE
     if (r->resync) {
         r->seen_seq = line->barcode_seq;
         r->resync = false;
-        return false;
     }
     if (line->barcode_seq != r->seen_seq) {
         r->seen_seq = line->barcode_seq;
@@ -155,27 +171,15 @@ static inline bool junction_route_step(RobotControl *c, const RobotLine *line,
             }
         }
     }
-    if (r->status.stage == ROUTE_WAIT) {
-        if (line->state != ROBOT_LINE_AMBIGUOUS) {
-            r->candidate = false;
-            return false;
-        }
-        if (!r->candidate) {
-            if (c->crossing_pending) return false;
-            r->candidate = true;
-            r->since = now;
-            r->sample_ms = line->timestamp_ms;
-            r->origin[0] = w->left;
-            r->origin[1] = w->right;
-            return false;
-        }
-        if (now - r->since < ROBOT_ROUTE_CONFIRM_MS || line->timestamp_ms == r->sample_ms)
-            return false;
+#endif
+    if (r->status.stage == ROUTE_WAIT && new_junction) {
+        r->since = now;
+        r->origin[0] = w->left;
+        r->origin[1] = w->right;
         int32_t distance = ROBOT_ROUTE_ENTRY_MM;
         if (r->status.action == ROUTE_FORWARD) distance += ROBOT_ROUTE_EXIT_MM;
         r->target[0] = encoder_distance_target_counts(distance, LEFT_ENCODER_COUNTS_PER_REV);
         r->target[1] = encoder_distance_target_counts(distance, RIGHT_ENCODER_COUNTS_PER_REV);
-        r->candidate = false;
         r->status.stage = ROUTE_ENTER;
     }
     if (!junction_route_active(r)) return false;
@@ -192,7 +196,7 @@ static inline bool junction_route_step(RobotControl *c, const RobotLine *line,
         }
         if (now - r->still_since < ROBOT_ROUTE_SETTLE_MS) return true;
         if (r->status.stage == ROUTE_SETTLE_EXIT)
-            return junction_route_finish(c, line, now, out);
+            return junction_route_finish(c, line, out);
         int32_t angle = r->status.action == ROUTE_AROUND ? 180000 : 90000;
         r->target[0] = encoder_turn_target_counts(angle, LEFT_ENCODER_COUNTS_PER_REV);
         r->target[1] = encoder_turn_target_counts(angle, RIGHT_ENCODER_COUNTS_PER_REV);
@@ -217,7 +221,7 @@ static inline bool junction_route_step(RobotControl *c, const RobotLine *line,
         return true;
     }
     if (dl >= r->target[0] && dr >= r->target[1]) {
-        if (r->status.action == ROUTE_FORWARD) return junction_route_finish(c, line, now, out);
+        if (r->status.action == ROUTE_FORWARD) return junction_route_finish(c, line, out);
         junction_route_settle(r, turning ? ROUTE_SETTLE_EXIT : ROUTE_SETTLE_TURN, now, w);
         return true;
     }
@@ -225,5 +229,5 @@ static inline bool junction_route_step(RobotControl *c, const RobotLine *line,
     if (dr < r->target[1]) out->right_duty = right_dir * duty;
     return true;
 }
-#endif /* ROBOT_BARCODE_ROUTE_AVAILABLE */
+#endif /* ROBOT_JUNCTION_AVAILABLE */
 #endif

@@ -15,11 +15,6 @@ static RobotSnapshot healthy(uint32_t now)
 static RobotDecision step(RobotControl *c, RobotSnapshot *s, uint32_t now)
 {
     s->line.timestamp_ms = s->range.timestamp_ms = now;
-    /* Legacy cases exercise settled steering; timing is tested separately. */
-    if (s->line.state == ROBOT_LINE_FOUND && s->line.error && !c->edge_pending) {
-        c->edge_pending = true;
-        c->edge_since = now - ROBOT_JUNCTION_OBSERVE_MS;
-    }
     return robot_control_step(c, s, now, true);
 }
 
@@ -137,7 +132,7 @@ static void test_sensor_recovery(void)
     recovery_dwell(&c, &s, UINT32_MAX - 500);
 }
 
-static void test_junction_observation(void)
+static void test_immediate_steering(void)
 {
     const uint32_t starts[] = {3000, UINT32_MAX - 100};
     for (unsigned i = 0; i < 2; ++i) {
@@ -146,30 +141,27 @@ static void test_junction_observation(void)
             uint32_t start = starts[i];
             RobotSnapshot s = healthy(start);
             s.line.error = sign * 1000;
-            for (uint32_t dt = 0; dt < ROBOT_JUNCTION_OBSERVE_MS; dt += 5) {
-                s.line.timestamp_ms = s.range.timestamp_ms = start + dt;
-                RobotDecision d = robot_control_step(&c, &s, start + dt, true);
-                assert(d.left_duty == ROBOT_BASE_DUTY && d.right_duty == ROBOT_BASE_DUTY);
-            }
-            RobotControl crossing = c;
-            s.line.state = ROBOT_LINE_AMBIGUOUS;
-            RobotDecision d = robot_control_step(&crossing, &s, s.line.timestamp_ms, true);
-            assert(d.left_duty == ROBOT_BASE_DUTY && d.right_duty == ROBOT_BASE_DUTY);
-            assert(!crossing.edge_pending);
-            s.line.state = ROBOT_LINE_FOUND;
-            s.line.timestamp_ms = s.range.timestamp_ms = start + ROBOT_JUNCTION_OBSERVE_MS;
-            d = robot_control_step(&c, &s, s.line.timestamp_ms, true);
+            RobotDecision d = step(&c, &s, start);
             assert(d.left_duty == 0 || d.right_duty == 0);
+            assert(!c.crossing_pending);
+            s.line.state = ROBOT_LINE_AMBIGUOUS;
+            d = step(&c, &s, start + 10);
+            assert(d.left_duty == ROBOT_BASE_DUTY && d.right_duty == ROBOT_BASE_DUTY);
+            assert(c.crossing_pending);
+            s.line.state = ROBOT_LINE_FOUND;
+            d = step(&c, &s, start + 20);
+            assert(d.left_duty == 0 || d.right_duty == 0); /* no exit timer either */
+            assert(c.crossing_pending);
             s.line.error = 0;
-            robot_control_step(&c, &s, s.line.timestamp_ms, true);
-            assert(!c.edge_pending);
+            step(&c, &s, start + 30);
+            assert(!c.crossing_pending);
         }
     }
 }
 
 int main(void)
 {
-    test_junction_observation();
+    test_immediate_steering();
     test_sensor_recovery();
     RobotControl c = {0};
     RobotSnapshot s = healthy(0);
@@ -260,12 +252,10 @@ int main(void)
     assert(d.left_duty == ROBOT_BASE_DUTY && d.right_duty == ROBOT_BASE_DUTY && !c.latched);
     assert(c.last_error == 0 && c.turn_ticks == 0);
     s.line.state = ROBOT_LINE_FOUND;
-    s.line.error = 1000; /* trailing crossbar edge must not initiate a turn */
+    s.line.error = 1000;
     d = step(&c, &s, 3515);
-    assert(d.left_duty == ROBOT_BASE_DUTY && d.right_duty == ROBOT_BASE_DUTY);
-    d = step(&c, &s, 3510 + ROBOT_CROSSING_EXIT_MS);
-    assert(d.left_duty == 0 || d.right_duty == 0); /* real bend still responds */
-    /* The exit hold cannot mask an obstacle. */
+    assert(d.left_duty == 0 || d.right_duty == 0); /* immediate steering on exit */
+    /* Junction handling cannot mask an obstacle. */
     c = started();
     s = healthy(4000);
     s.line.state = ROBOT_LINE_AMBIGUOUS;

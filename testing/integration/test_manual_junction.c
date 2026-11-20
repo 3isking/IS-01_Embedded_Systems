@@ -68,11 +68,10 @@ static void test_policy(void)
     assert(d.mode == ROBOT_FOLLOWING && c.route.status.stage == ROUTE_IDLE &&
            c.route.manual_result == MANUAL_REJECTED);
     s.line.state = ROBOT_LINE_FOUND;
-    advance(&c, &s, 1040 + ROBOT_CROSSING_EXIT_MS, true);
+    advance(&c, &s, 1050, true);
     send(&c, &s, 1150, 5, ROUTE_LEFT, true);
     s.line.state = ROBOT_LINE_AMBIGUOUS;
-    advance(&c, &s, 1160, true);
-    uint32_t confirmed = 1160 + ROBOT_ROUTE_CONFIRM_MS;
+    uint32_t confirmed = 1160;
     d = advance(&c, &s, confirmed, true);
     assert(d.mode == ROBOT_JUNCTION && c.route.status.stage == ROUTE_ENTER);
     s.line.state = ROBOT_LINE_FOUND;

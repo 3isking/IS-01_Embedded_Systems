@@ -84,9 +84,18 @@
 #ifndef ROBOT_BARCODE_ROUTE_ENABLE
 #define ROBOT_BARCODE_ROUTE_ENABLE 1 /* mapping: config/barcode_routes.def */
 #endif
-#define ROBOT_BARCODE_ROUTE_AVAILABLE (ROBOT_BARCODE_ROUTE_ENABLE && \
-    ROBOT_ENCODER_FEEDBACK_ENABLE && ROBOT_ULTRASONIC_STOP_ENABLE && \
-    !ROBOT_STRAIGHT_TEST && !ROBOT_MOTION_TEST)
+#ifndef APP_IR_JUNCTION
+#define APP_IR_JUNCTION 0 /* 1 left, 2 right; set by IR_JUNCTION=left/right */
+#endif
+#define ROBOT_JUNCTION_READY (ROBOT_ENCODER_FEEDBACK_ENABLE && ROBOT_ULTRASONIC_STOP_ENABLE && \
+    !ROBOT_STRAIGHT_TEST && !ROBOT_MOTION_TEST && !ROBOT_ULTRASONIC_DEBUG_ONLY && \
+    !ROBOT_ENCODER_POWER_TEST && !ROBOT_ENCODER_CALIBRATION)
+#if APP_IR_JUNCTION && (!ROBOT_JUNCTION_READY || !ROBOT_DRIVE_ENABLE || APP_TEST || \
+                       APP_JUNCTION_TEST || (APP_IR_JUNCTION != 1 && APP_IR_JUNCTION != 2))
+#error "One-shot IR junction test requires normal motor/sensor tasks, encoders and obstacle stops"
+#endif
+#define ROBOT_BARCODE_ROUTE_AVAILABLE (ROBOT_BARCODE_ROUTE_ENABLE && ROBOT_JUNCTION_READY && !APP_IR_JUNCTION)
+#define ROBOT_JUNCTION_AVAILABLE (ROBOT_BARCODE_ROUTE_AVAILABLE || APP_IR_JUNCTION)
 /* Explicit JUNCTION_TEST=1 build. Keep every route/drive safety gate. */
 #ifndef APP_JUNCTION_TEST
 #define APP_JUNCTION_TEST 0
@@ -102,7 +111,6 @@
  * robot before track tests. FORWARD travels extra to clear the marking. */
 #define ROBOT_ROUTE_ENTRY_MM 70
 #define ROBOT_ROUTE_EXIT_MM 30
-#define ROBOT_ROUTE_CONFIRM_MS 20u
 #define ROBOT_ROUTE_TURN_DUTY 18
 #define ROBOT_ROUTE_ENTRY_TIMEOUT_MS 6000u
 #define ROBOT_ROUTE_TURN_TIMEOUT_MS 10000u
@@ -121,9 +129,8 @@
 /* Slower drive profile, retaining the latest local drive-test tuning. */
 #define ROBOT_STEER_MIN_DUTY 12 /* minimum trim must not exceed ROBOT_STEER_DUTY */
 #define ROBOT_SHARP_ERROR 300 /* engage tight pivot at 30% differential, not 60% */
-#define ROBOT_JUNCTION_OBSERVE_MS 150u /* straight observation before committing to an edge turn */
-#define ROBOT_CROSSING_MAX_MS 250u /* straight over both-black; stop if it persists */
-#define ROBOT_CROSSING_EXIT_MS 40u /* ignore brief side-branch edge after both-black */
+#define ROBOT_IR_JUNCTION_LEVEL 600 /* both steering sensors >= 60% calibrated black */
+#define ROBOT_CROSSING_MAX_MS 250u /* cap for a crossing without a queued choice */
 #define ROBOT_SHARP_INNER_DUTY 0 /* inner wheel 0% on steep bend for tight pivot */
 #define ROBOT_STEER_DIRECTION (-1) /* -1 reverses turn side to match M1/M2 & IR wiring */
 /* Lowest PWM percent that reliably turns a wheel on the floor. Steering duty
@@ -146,7 +153,7 @@
  * Needs encoder feedback. 0 = scan + decide only, robot stays in OBSTACLE_HOLD.
  * Forward legs still stop on BLOCKED; any fault aborts to zero duty. */
 #ifndef ROBOT_BYPASS_ENABLE
-#define ROBOT_BYPASS_ENABLE ROBOT_ENCODER_FEEDBACK_ENABLE /* on whenever encoders are */
+#define ROBOT_BYPASS_ENABLE (ROBOT_ENCODER_FEEDBACK_ENABLE && !APP_IR_JUNCTION)
 #endif
 #define ROBOT_BYPASS_ANGLE_MDEG 45000      /* pivot angle: 30, 45 or 60 deg */
 #define ROBOT_BYPASS_DUTY 16               /* forward legs (percent) */
@@ -216,7 +223,7 @@
  * a power cycle. When exhausted, the robot stays stopped and GP21 still works.
  * Set ENABLE 0 to restore manual GP21-only acknowledgement. */
 #ifndef ROBOT_AUTO_RECOVERY_ENABLE
-#define ROBOT_AUTO_RECOVERY_ENABLE 1
+#define ROBOT_AUTO_RECOVERY_ENABLE (!APP_IR_JUNCTION)
 #endif
 #define ROBOT_AUTO_RECOVERY_DELAY_MS 2000u
 #define ROBOT_AUTO_RECOVERY_MAX 3u

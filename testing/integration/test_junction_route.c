@@ -119,13 +119,7 @@ static void junction(RobotControl *c, RobotSnapshot *s, RobotWheels *w, uint32_t
 {
     c->route.status = (RobotRouteStatus){'B', action, ROUTE_WAIT};
     s->line.state = ROBOT_LINE_AMBIGUOUS;
-    assert(step(c, s, w, t).mode == ROBOT_FOLLOWING);
-    assert(c->route.status.stage == ROUTE_WAIT);
-    s->range.timestamp_ms = t + ROBOT_ROUTE_CONFIRM_MS;
-    assert(robot_control_with_wheels(c, s, t + ROBOT_ROUTE_CONFIRM_MS, true, w).mode == ROBOT_FOLLOWING);
-    /* Re-reading one cached line sample can't confirm a junction. */
-    uint32_t after = t + ROBOT_ROUTE_CONFIRM_MS;
-    RobotDecision d = step(c, s, w, after);
+    RobotDecision d = step(c, s, w, t); /* first both-black sample commits */
     assert(c->route.status.stage == ROUTE_ENTER && d.mode == ROBOT_JUNCTION);
     assert(d.left_duty > 0 && d.right_duty > 0);
 }
@@ -137,7 +131,6 @@ static void test_manoeuvre(uint8_t action)
     RobotWheels w = {.valid = true};
     uint32_t now = UINT32_MAX - 5;
     junction(&c, &s, &w, now, action);
-    now += ROBOT_ROUTE_CONFIRM_MS;
     int32_t mm = ROBOT_ROUTE_ENTRY_MM + (action == ROUTE_FORWARD ? ROBOT_ROUTE_EXIT_MM : 0);
     w.left = encoder_distance_target_counts(mm, LEFT_ENCODER_COUNTS_PER_REV);
     w.right = encoder_distance_target_counts(mm, RIGHT_ENCODER_COUNTS_PER_REV) - 1;
@@ -184,12 +177,18 @@ static void test_late_scan(uint8_t ch, uint8_t action)
     assert(step(&c, &s, &w, 1000).mode == ROBOT_FOLLOWING);
     assert(c.route.status.stage == ROUTE_WAIT);
     assert(step(&c, &s, &w, 1040).mode == ROBOT_FOLLOWING);
-    assert(!c.route.candidate); /* scan completed while already on this crossing */
+    assert(c.route.status.stage == ROUTE_WAIT); /* late scan skips this crossing */
     s.line.state = ROBOT_LINE_FOUND;
-    step(&c, &s, &w, 1040 + ROBOT_CROSSING_EXIT_MS);
+    s.line.error = 700; /* trailing edge doesn't rearm */
+    step(&c, &s, &w, 1050);
     s.line.state = ROBOT_LINE_AMBIGUOUS;
-    assert(step(&c, &s, &w, 1200).mode == ROBOT_FOLLOWING);
-    assert(step(&c, &s, &w, 1200 + ROBOT_ROUTE_CONFIRM_MS).mode == ROBOT_JUNCTION);
+    assert(step(&c, &s, &w, 1060).mode == ROBOT_FOLLOWING);
+    assert(c.route.status.stage == ROUTE_WAIT);
+    s.line.state = ROBOT_LINE_FOUND;
+    s.line.error = 0;
+    step(&c, &s, &w, 1070);
+    s.line.state = ROBOT_LINE_AMBIGUOUS;
+    assert(step(&c, &s, &w, 1080).mode == ROBOT_JUNCTION);
 }
 
 static void test_safety(void)
@@ -200,7 +199,7 @@ static void test_safety(void)
     c.route.status = (RobotRouteStatus){'B', ROUTE_LEFT, ROUTE_WAIT};
     s.line.error = -1000;
     assert(step(&c, &s, &w, 1000).mode == ROBOT_FOLLOWING);
-    assert(!c.route.candidate && c.route.status.stage == ROUTE_WAIT); /* single edge */
+    assert(!c.crossing_pending && c.route.status.stage == ROUTE_WAIT); /* single edge */
     s.line.error = 0;
     s.range.state = ROBOT_RANGE_BLOCKED;
     both_stopped(step(&c, &s, &w, 1010), ROBOT_OBSTACLE_HOLD);
@@ -209,7 +208,7 @@ static void test_safety(void)
     s = track();
     step(&c, &s, &w, 1020);
     junction(&c, &s, &w, 1100, ROUTE_LEFT);
-    const uint32_t now = 1100 + ROBOT_ROUTE_CONFIRM_MS;
+    const uint32_t now = 1100;
     RobotControl trial = c;
     both_stopped(step(&trial, &s, &w, now + ROBOT_ROUTE_ENTRY_TIMEOUT_MS), ROBOT_LINE_WAIT);
     assert(trial.route.status.stage == ROUTE_ABORTED);
