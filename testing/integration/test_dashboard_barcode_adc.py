@@ -21,6 +21,19 @@ def frame(ch, backward=False):
     return bits[::-1] if backward else bits
 
 
+def uneven_scan(bits, gains, sigma, quiet=1_500_000, period=4000):
+    """blurred_scan with each bar's own darkness (gain, 1 = full black)."""
+    edges, x = [], quiet
+    for i, bit in enumerate(bits):
+        width = WIDE if bit else NARROW
+        if i % 2 == 0:
+            edges.append((x, x + width))
+        x += width
+    phi = lambda z: 0.5 * (1 + math.erf(z / math.sqrt(2)))
+    return [sum(g * (phi((b - t) / sigma) - phi((a - t) / sigma)) for g, (a, b) in zip(gains, edges))
+            for t in range(0, int(x + quiet), period)]
+
+
 def scan(tracker, levels, rng, **kw):
     result = None
     for packet in packets_from_levels(levels, rng, **kw):
@@ -61,18 +74,44 @@ class AdcTests(unittest.TestCase):
         # Noise occasionally lifts every weak peak over 0.55: rare, not reliable.
         self.assertLessEqual(threshold_hits, 5)
 
-    def test_widths_from_area_are_close(self):
-        # Splitting at the valley gives a strong bar some of a weak neighbour's
-        # blur (~0.22 narrow): well inside the template fit's tolerance.
-        levels = blurred_scan(frame("D"), NARROW, WIDE, WEAK, 1_500_000)
-        result = scan(AdcTracker(), levels, random.Random(3))
-        widths = [us for _, us in result["runs"]]
-        expected = [WIDE if bit else NARROW for bit in frame("D")]
-        for got, want in zip(widths, expected):
-            self.assertLess(abs(got - want), 0.3 * NARROW, (widths, expected))
-        best, = result["framed"]["candidates"]
-        self.assertLess(best["error"], 0.15)
-        self.assertLess(abs(best["bias_us"]), 0.2 * NARROW)
+    def test_robot_sensor_weak_narrow_peaks_read_by_height(self):
+        # On the robot a narrow bar peaks at only ~10-40% of a wide one, so its
+        # area-based width is a hairline and width fits read nothing. Cubing
+        # the linear blur gives the same ~14% narrow peaks.
+        for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+            for backward in (False, True):
+                with self.subTest(ch=ch, backward=backward):
+                    levels = [v ** 3 for v in
+                              blurred_scan(frame(ch, backward), NARROW, WIDE, WEAK, 1_500_000)]
+                    result = scan(AdcTracker(), levels, random.Random(f"cube{ch}{backward}"),
+                                  noise=0.015, jitter=3)
+                    peaks = [peak for _, _, peak in result["bars"]]
+                    self.assertEqual(len(peaks), 15)
+                    self.assertLess(min(peaks), 0.25)
+                    best = result["framed"]["candidates"][0]
+                    self.assertEqual((best["char"], best["direction"]),
+                                     (ch, "backward" if backward else "forward"))
+
+    def test_edges_measure_faint_bars_at_full_width(self):
+        # The robot's screenshot: a sharper spot (narrow bars peak ~0.85, as
+        # high as wide ones) and each bar's darkness anywhere from 0.3 to 1.0.
+        # Area-based widths shrank faint bars and read only ~28/52.
+        for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+            for backward in (False, True):
+                with self.subTest(ch=ch, backward=backward):
+                    rng = random.Random(f"uneven{ch}{backward}")
+                    bits = frame(ch, backward)
+                    gains = [rng.uniform(0.3, 1.0) for _ in bits[0::2]]
+                    result = scan(AdcTracker(), uneven_scan(bits, gains, 35_000), rng,
+                                  noise=0.015, jitter=3)
+                    expected = [WIDE if bit else NARROW for bit in bits]
+                    widths = [us for _, us in result["runs"]]
+                    self.assertEqual(len(widths), 29)
+                    for got, want in zip(widths, expected):
+                        self.assertLess(abs(got - want), 0.35 * NARROW, (widths, expected))
+                    best = result["framed"]["candidates"][0]
+                    self.assertEqual((best["char"], best["direction"]),
+                                     (ch, "backward" if backward else "forward"))
 
     def test_blank_paper_is_not_a_barcode(self):
         for noise in (0.0, 0.01, 0.03, 0.06):

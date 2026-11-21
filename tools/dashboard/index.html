@@ -194,7 +194,7 @@ input, button, select { font: inherit; color: var(--ink); background: var(--surf
          style="width:100%;height:140px;border:1px solid var(--line);margin-top:8px"></svg>
     <div class="sub">Darkness over the last ~16 s: bottom line white, top line full black (calibrated black
       while no bars are in view). Shaded: bars found
-      (a peak of any height, width from its area). Dashed: the firmware's 0.55 / 0.50 thresholds;
+      (a peak of any height, measured between its edges: halfway up to its own peak). Dashed: the firmware's 0.55 / 0.50 thresholds;
       peaks below the upper one are the bars the threshold timings miss.</div>
     <svg id="adRuns" viewBox="0 0 1000 48" role="img" aria-label="Bar and space durations from the ADC trace"
          style="width:100%;height:48px;background:#fff;border:1px solid var(--line);margin-top:8px"></svg>
@@ -572,7 +572,7 @@ function drawTrace(a) {
   for (const [start, end, peak] of a.bars)
     svg.append(svgEl("rect", { x: x(start), y: y(1), width: Math.max(x(end) - x(start), 1), height: y(0) - y(1),
       fill: "var(--series)", "fill-opacity": 0.18 },
-      `bar ${Math.round(end - start)} ms (from area), peak ${Math.round(peak * 100)}% of black`));
+      `bar ${Math.round(end - start)} ms (edge to edge), peak ${Math.round(peak * 100)}% of black`));
   for (const v of [0, 1])
     svg.append(svgEl("line", { x1: 0, x2: W, y1: y(v), y2: y(v), stroke: "var(--line)",
       "vector-effect": "non-scaling-stroke" }));

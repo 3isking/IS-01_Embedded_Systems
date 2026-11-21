@@ -198,10 +198,20 @@ therefore also streams GP28's raw ADC values and the dashboard finds the bars:
     block about half of them.
   - `ROBOT_BARCODE_ADC_STREAM=0` in `robot_config.h` turns the stream off.
 - `tools/dashboard/barcode_adc.py`: every darkness peak that rises and falls by
-  more than the noise allows is a bar, however faint. Its width is its area
-  divided by full-black contrast (blur spreads a bar but keeps its total
-  darkness); its position is the area's centroid. The bar/space durations then
-  go through the same A–Z fits as the threshold timings.
+  more than the noise allows is a bar, however faint (down to 5% of full
+  black).
+  - Each bar is measured between its edges: where the trace crosses halfway
+    between the bar's own peak and the valley on each side. A bar that only
+    reaches 30% of black keeps its full width; area-based widths shrank such
+    bars to hairlines. Spaces run from one bar's falling edge to the next
+    bar's rising edge.
+  - Every window is fitted two ways and the candidates merged by error. The
+    edge widths go through the same A–Z fits as the threshold timings.
+  - The second fit covers scans where narrow bars only peak at ~10–40% of a wide
+    bar's height. There, the template's wide bars must all be at least
+    `PEAK_RATIO` (1.3×) taller than its narrow ones, and the templates are
+    fitted to centre-to-centre distances (rejected above `MAX_ERROR`, 0.5 RMS /
+    narrow width).
 - Decoding runs twice, on time and on distance travelled.
   - At low duty the robot moves stop-go. On a real `*E*` it paused about 80 ms
     on one bar and over one space. That stretched them in time and every fit

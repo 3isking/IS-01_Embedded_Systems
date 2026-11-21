@@ -9,12 +9,18 @@ darkness peak, however weak:
    the trace itself gives the white and full-black references;
 2. find alternating peaks and valleys that differ by at least `swing`
    (hysteresis on the change, not on an absolute level), set from the noise;
-3. width of each bar = its area / full-black contrast, because blur spreads a
-   bar's darkness without changing its total; position = the area's centroid;
-4. each space = the distance between neighbouring bars' edges.
+3. each bar is measured between its edges: where the trace crosses halfway
+   between the bar's own peak and the valley on each side. A faint bar keeps
+   its full width (an area-based width shrank it to a hairline);
+4. each space = from one bar's falling edge to the next bar's rising edge.
 
-The resulting black/white durations go through the same A-Z template fits as
-the firmware's threshold timings (barcode.rank_runs). Guesses only.
+Every window is then fitted two ways, and the candidates merged by error:
+- rank_runs (barcode.py): A-Z templates fitted to the edge widths, with a
+  signed edge bias, as for the firmware's threshold timings;
+- rank_bars: for scans where narrow bars only peak at ~10-40% of a wide bar,
+  wide/narrow comes from peak height (the template's wide bars must all be at
+  least PEAK_RATIO times taller than its narrow ones) and the templates are
+  fitted to centre-to-centre distances. Guesses only.
 
 Version 2 packets also carry the wheel-encoder position of every sample. At
 low duty the robot moves stop-go: a pause of ~80 ms over a bar or a space
@@ -27,7 +33,7 @@ import math
 import time
 from collections import deque
 
-from barcode import rank_runs
+from barcode import PATTERNS, rank_runs
 
 MAX_SAMPLES = 4096          # about 16 s at 250 Hz
 MAX_GAP_US = 100_000        # a larger jump between batches starts a new trace
@@ -35,8 +41,15 @@ SWING_MIN, SWING_MAX = 0.04, 0.15   # peak/valley hysteresis, normalised units
 SMOOTH_PASSES = 3           # [1 2 1]/4 passes: 7-tap binomial at 4 ms per sample
 MIN_CONTRAST = 0.25         # full black must be >= 25% of calibrated contrast:
                             # paper texture alone is not a barcode
-PEAK_MIN = 0.2              # a bar must reach 20% of full black ...
+PEAK_MIN = 0.05             # a bar must reach 5% of full black (was 0.2): on the
+                            # robot, narrow bars peak at only ~8-15% while white-
+                            # margin noise bumps stay at 2-3% ...
 VALLEY_MAX = 0.75           # ... and a space must lighten to 75% or less
+PEAK_RATIO = 1.3            # wide bars' peaks >= 1.3x every narrow peak in the
+                            # letter (robot: ~0.63 vs <= ~0.35 of full black)
+MAX_ERROR = 0.5             # centre-gap fit, RMS / narrow (width fits: 0.35).
+                            # Peaks already fix the bar pattern; one encoder
+                            # glitch between two bars costs ~0.33 on its own
 PLOT_BUCKETS = 400
 FIRMWARE_LEVELS = (0.55, 0.50)  # ROBOT_BARCODE_BLACK/WHITE_LEVEL, for comparison only
 # Position = left + right encoder counts. motor_config.h: 63 mm wheels, 2900
@@ -170,6 +183,64 @@ def _merge_weak(marks, rel):
     return marks
 
 
+def rank_bars(bars, framed=False):
+    """Rank A-Z from 5 bars (15 for *LETTER*), in acquisition order. Peak
+    heights say which bars are wide; centre distances fit narrow and wide.
+    Error is RMS / fitted narrow width, NOT probability."""
+    count = 15 if framed else 5
+    if len(bars) != count:
+        return []
+    peaks = [b["peak"] for b in bars]
+    gaps = [b["centre"] - a["centre"] for a, b in zip(bars, bars[1:])]
+    if any(not math.isfinite(g) or g <= 0 for g in gaps):
+        return []
+    candidates = []
+    for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+        bits = PATTERNS[ch]
+        if framed:
+            bits = PATTERNS["*"] + [0] + bits + [0] + PATTERNS["*"]
+        for direction in ("forward", "backward"):
+            t = bits if direction == "forward" else bits[::-1]
+            wide = t[0::2]
+            tall = min(p for p, w in zip(peaks, wide) if w)
+            short = max(p for p, w in zip(peaks, wide) if not w)
+            if tall < PEAK_RATIO * short:
+                continue
+            # centre gap = half of each bar + the space between: a*narrow + b*wide
+            rows = [((2 - t[i] - t[i + 2]) / 2 + 1 - t[i + 1], (t[i] + t[i + 2]) / 2 + t[i + 1])
+                    for i in range(0, 2 * count - 2, 2)]
+            saa = sum(a * a for a, _ in rows)
+            sab = sum(a * b for a, b in rows)
+            sbb = sum(b * b for _, b in rows)
+            sag = sum(a * g for (a, _), g in zip(rows, gaps))
+            sbg = sum(b * g for (_, b), g in zip(rows, gaps))
+            det = saa * sbb - sab * sab
+            if abs(det) < 1e-9:
+                continue
+            narrow, wide_w = (sag * sbb - sbg * sab) / det, (saa * sbg - sab * sag) / det
+            if narrow <= 0 or not 1.7 <= wide_w / narrow <= 4:
+                continue
+            error = math.sqrt(sum((g - a * narrow - b * wide_w) ** 2
+                                  for (a, b), g in zip(rows, gaps)) / len(gaps)) / narrow
+            if error > MAX_ERROR:
+                continue
+            candidates.append({"char": ch, "direction": direction, "error": round(error, 4),
+                               "narrow_us": round(narrow), "wide_us": round(wide_w),
+                               "bias_us": 0})
+    return sorted(candidates, key=lambda c: (c["error"], c["char"], c["direction"]))[:5]
+
+
+def _rank(runs, bars, framed=False):
+    """Edge-width fits and peak/centre fits of one window, best first; each
+    letter and direction once, with its lower error."""
+    best = {}
+    for c in rank_runs(runs, framed) + rank_bars(bars, framed):
+        key = (c["char"], c["direction"])
+        if key not in best or c["error"] < best[key]["error"]:
+            best[key] = c
+    return sorted(best.values(), key=lambda c: (c["error"], c["char"], c["direction"]))[:5]
+
+
 def detect(times, raws, white_cal, black_cal, swing=None):
     """times in microseconds (increasing), raw 12-bit values. Returns bars,
     alternating (black, us) runs starting and ending with a bar, and plot data."""
@@ -219,38 +290,38 @@ def detect(times, raws, white_cal, black_cal, swing=None):
         flat = [k for k in range(a, b + 1) if rel[k] <= floor]
         marks[j][0] = (flat[0] + flat[-1]) // 2
 
-    edge = 0.5 * swing / scale
+    # Each bar spans its two edges: where the trace crosses halfway between the
+    # bar's own peak and the valley on that side. A faint bar keeps its width.
     for j in range(1, len(marks) - 1):
         i, peak = marks[j]
         if not peak or marks[j - 1][1] or marks[j + 1][1]:
             continue
         a, b = marks[j - 1][0], marks[j + 1][0]
-        s = i
-        while s > a and rel[s - 1] > edge:       # trim long white margins: their
-            s -= 1                               # noise must not count as area
-        s = max(a, s - 1)
-        e = i
-        while e < b and rel[e + 1] > edge:
-            e += 1
-        e = min(b, e + 1)
-        area = moment = 0.0
-        for p in range(s, e):
-            seg = (rel[p] + rel[p + 1]) / 2 * (times[p + 1] - times[p])
-            area += seg
-            moment += seg * (times[p] + times[p + 1]) / 2
-        if area <= 0:
-            continue
-        out["bars"].append({"centre": moment / area, "width": area, "peak": rel[i]})
+        start = _edge(times, rel, i, a, (rel[i] + rel[a]) / 2)
+        end = _edge(times, rel, i, b, (rel[i] + rel[b]) / 2)
+        out["bars"].append({"centre": (start + end) / 2, "width": end - start, "peak": rel[i],
+                            "start": start, "end": end})
 
     runs, bars = [], out["bars"]
     for k, bar in enumerate(bars):
         if k:
-            prev = bars[k - 1]
-            space = bar["centre"] - prev["centre"] - (bar["width"] + prev["width"]) / 2
-            runs.append((False, max(1, round(space))))
+            runs.append((False, max(1, round(bar["start"] - bars[k - 1]["end"]))))
         runs.append((True, max(1, round(bar["width"]))))
     out["runs"] = runs
     return out
+
+
+def _edge(times, rel, peak, valley, level):
+    """Where the trace drops through `level` walking from a peak to a valley,
+    interpolated between samples. The valley is always below `level`."""
+    step = 1 if valley > peak else -1
+    k = peak
+    while k != valley and rel[k + step] >= level:
+        k += step
+    if k == valley:
+        return times[valley]
+    hi, lo = rel[k], rel[k + step]
+    return times[k] + (hi - level) / (hi - lo) * (times[k + step] - times[k])
 
 
 class AdcTracker:
@@ -332,12 +403,12 @@ class AdcTracker:
         state = self.decoded[axis]
         state["result"] = result
         runs, bars = result["runs"], result["bars"]
-        state["candidates"] = rank_runs(runs[-9:]) if len(runs) >= 9 else []
-        # Each 29-run *LETTER* window is tried once, when its last bar completes.
+        state["candidates"] = _rank(runs[-9:], bars[-5:]) if len(bars) >= 5 else []
+        # Each 15-bar *LETTER* window is tried once, when its last bar completes.
         for end in range(len(bars) - 1, 13, -1):
             if state["checked"] is not None and bars[end]["centre"] <= state["checked"]:
                 break
-            ranks = rank_runs(runs[2 * (end - 14):2 * end + 1], framed=True)
+            ranks = _rank(runs[2 * (end - 14):2 * end + 1], bars[end - 14:end + 1], framed=True)
             if ranks:
                 # Dashboard clock when the frame's last bar was sampled (later
                 # than the scan itself if it arrived from a backlog). On the
