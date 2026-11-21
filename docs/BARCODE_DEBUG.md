@@ -1,23 +1,31 @@
 # Barcode capture (top-level project)
 
-## Current path: raw timings, dashboard-side decoding
+## Current path: decoded on the robot
 
-For diagnostics, `line_sensors.c` captures completed black/white durations in
-`barcode_capture.h`, with no on-robot SHORT/LONG labels for that stream. Bounded
-telemetry batches are published to `robot/IS01/barcode/raw`. The dashboard
-reconstructs the ring and ranks A–Z templates forward/backward, optionally
-using `*LETTER*` markers. See [dashboard setup and timing schema](../tools/dashboard/README.md#raw-barcode-capture-and-guessing).
-Run `bash tools/test_barcode.sh` and `python3 tools/dashboard/dashboard.py`.
-Separately, GP28 feeds `code39.h` in wheel-distance units for onboard,
-single-character [junction instructions](ROBOT_INTEGRATION.md#barcode-junction-instructions).
-That decoder is independent of both dashboard diagnostic streams.
+The robot decodes barcodes itself and needs no dashboard. In the 2 ms line task,
+`line_sensors.c` feeds every GP28 sample with its wheel-encoder position to
+`app_program/subsystem3/barcode_decode.h`. The decoder:
 
-The same task also streams GP28's raw ADC values (averaged to 250 Hz) on
-`robot/IS01/barcode/adc`, because the thresholds miss narrow bars that only
-reach about half of full black. The dashboard finds bars as darkness peaks and
-measures them between their half-height edges. Each sample also carries the wheel-encoder position, so
-bars are measured in distance as well as time: at low duty the robot pauses
-mid-bar, which stretches widths in time. See [raw ADC stream](../tools/dashboard/README.md#raw-adc-stream-narrow-bars-the-thresholds-miss).
+- works in distance, not time, so the robot's stop-go motion at low duty does
+  not stretch bars;
+- finds every bar as a darkness peak, however faint (narrow bars only reach about
+  half of black under the IR spot), and measures it between its half-height
+  edges;
+- fits `*A*`..`*Z*` frames in both directions, by edge widths and by peak
+  heights, with a white margin of 3 narrow widths before and after.
+
+A frame goes to the [junction instructions](ROBOT_INTEGRATION.md#barcode-junction-instructions),
+to USB serial as
+`BARCODE: *R* read forward, edge fit, error 0.120 narrow; narrow 1279 um, wide 3199 um`,
+and, with the bars found, to MQTT `robot/IS01/barcode/decoder`.
+
+Two raw streams remain for display: completed fixed-threshold black/white
+durations (`barcode_capture.h`, `robot/IS01/barcode/raw`) and GP28's raw ADC
+values at 250 Hz (`barcode_adc.h`, `robot/IS01/barcode/adc`). The dashboard
+draws them and shades the robot's own bars on the ADC trace; it decodes nothing
+and sends nothing to the robot. See the
+[dashboard README](../tools/dashboard/README.md#barcodes-are-decoded-on-the-robot).
+Run `bash tools/test_barcode.sh` and `python3 tools/dashboard/dashboard.py --demo`.
 
 **Historical notes below describe earlier decoder/debug builds, not the
 current telemetry format.** In particular, the old serial width labels and

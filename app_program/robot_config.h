@@ -79,8 +79,9 @@
  * GP26/GP27 steering thresholds and all Code 39 checks stay unchanged. */
 #define ROBOT_BARCODE_BLACK_LEVEL 550 /* was 600: enter black more readily */
 #define ROBOT_BARCODE_WHITE_LEVEL 500 /* was 400: leave black more readily */
-/* Route scans use distance, not elapsed time, to cope with stop-go motion.
- * These GP28 thresholds are independent of the diagnostic timing stream. */
+/* Route frames come from the on-robot decoder (subsystem3/barcode_decode.h):
+ * wheel distance, peak/edge detection, no fixed thresholds. The levels above
+ * only drive the diagnostic timing stream (robot/IS01/barcode/raw). */
 #ifndef ROBOT_BARCODE_ROUTE_ENABLE
 #define ROBOT_BARCODE_ROUTE_ENABLE 1 /* mapping: config/barcode_routes.def */
 #endif
@@ -91,7 +92,7 @@
     !ROBOT_STRAIGHT_TEST && !ROBOT_MOTION_TEST && !ROBOT_ULTRASONIC_DEBUG_ONLY && \
     !ROBOT_ENCODER_POWER_TEST && !ROBOT_ENCODER_CALIBRATION)
 #if APP_IR_JUNCTION && (!ROBOT_JUNCTION_READY || !ROBOT_DRIVE_ENABLE || APP_TEST || \
-                       APP_JUNCTION_TEST || APP_IR_JUNCTION < 1 || APP_IR_JUNCTION > 3)
+                       APP_IR_JUNCTION < 1 || APP_IR_JUNCTION > 3)
 #error "One-shot IR junction test requires normal motor/sensor tasks, encoders and obstacle stops"
 #endif
 #define ROBOT_BARCODE_ROUTE_AVAILABLE (ROBOT_BARCODE_ROUTE_ENABLE && ROBOT_JUNCTION_READY && !APP_IR_JUNCTION)
@@ -101,17 +102,6 @@
 #define ROBOT_JUNCTION_DEFAULT_ACTION ROUTE_RIGHT
 #endif
 #define ROBOT_JUNCTION_AVAILABLE ROBOT_JUNCTION_READY
-/* Explicit JUNCTION_TEST=1 build. Keep every route/drive safety gate. */
-#ifndef APP_JUNCTION_TEST
-#define APP_JUNCTION_TEST 0
-#endif
-#define ROBOT_MANUAL_JUNCTION_AVAILABLE (APP_JUNCTION_TEST && !APP_TEST && ROBOT_BARCODE_ROUTE_AVAILABLE && \
-    ROBOT_DRIVE_ENABLE && !ROBOT_ULTRASONIC_DEBUG_ONLY && \
-    !ROBOT_ENCODER_POWER_TEST && !ROBOT_ENCODER_CALIBRATION)
-#define ROBOT_MANUAL_ROUTE_MAX_MS 30000u /* discard unconsumed manual turns */
-#define ROBOT_ROUTE_BLACK_LEVEL 400
-#define ROBOT_ROUTE_WHITE_LEVEL 320
-#define ROBOT_ROUTE_SCAN_PAUSE_US 500000u
 /* GP26/27 detect a junction ahead of the axle. Measure this offset on the
  * robot before track tests. FORWARD travels extra to clear the marking. */
 #define ROBOT_ROUTE_ENTRY_MM 70

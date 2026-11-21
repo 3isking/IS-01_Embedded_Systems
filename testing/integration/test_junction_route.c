@@ -1,26 +1,30 @@
 #include <assert.h>
 #include <stdio.h>
 #include "subsystem2/junction_route.h"
-#include "subsystem3/barcode_nav.h"
+#include "subsystem3/barcode_decode.h"
 
 #define NARROW_COUNTS 36u /* per wheel, ~2.5 mm of forward travel */
 typedef struct {
-    BarcodeNav decoder;
+    BarcodeDecoder decoder;
     uint32_t count, time;
     unsigned detections;
     char last;
+    int8_t direction;
 } Scan;
+
+static void scan_init(Scan *s, uint32_t count, uint32_t time)
+{
+    *s = (Scan){.count = count, .time = time};
+    barcode_decode_init(&s->decoder, 210, 3300); /* line_sensors.c: GP28 calibration */
+}
 
 static void sample(Scan *s, uint16_t raw, unsigned advance)
 {
-    const BarcodeThresholds thresholds = barcode_thresholds_for_levels(210, 3300,
-        ROBOT_ROUTE_BLACK_LEVEL, ROBOT_ROUTE_WHITE_LEVEL);
     s->time += ROBOT_LINE_PERIOD_MS * 1000u;
     s->count += advance;
-    char decoded = barcode_nav_sample(&s->decoder, &thresholds, raw, s->time, true,
-                                      (int32_t)s->count, (int32_t)s->count);
-    if (decoded) {
-        s->last = decoded;
+    if (barcode_decode_sample(&s->decoder, raw, s->time, (int32_t)s->count, (int32_t)s->count, true)) {
+        s->last = s->decoder.frame.character;
+        s->direction = s->decoder.frame.direction;
         ++s->detections;
     }
 }
@@ -38,11 +42,14 @@ static void band(Scan *s, uint16_t raw, unsigned counts)
 
 static void symbol(Scan *s, char c, bool reverse)
 {
-    unsigned pattern = 0;
-    while (pattern < 512 && code39_pattern_character(pattern) != c) ++pattern;
-    assert(pattern < 512);
+    static const char *const letters = "*FLRU";
+    static const char *const patterns[] = {"nwnnwnwnn", "nnwnwwnnn", "nnwnnnnww", "wnnnnnwwn", "wwnnnnnnw"};
+    const char *p = 0;
+    for (unsigned i = 0; letters[i]; ++i)
+        if (letters[i] == c) p = patterns[i];
+    assert(p);
     for (unsigned i = 0; i < 9; ++i) {
-        bool wide = pattern & (1u << (reverse ? i : 8u - i));
+        bool wide = p[reverse ? 8u - i : i] == 'w';
         /* Narrow bars have ~50% of full-black contrast, weaker than the
          * diagnostic edge stream's threshold. Pause mid-bar without moving. */
         uint16_t raw = i % 2 ? 210 : wide ? 3300 : 1750;
@@ -54,7 +61,8 @@ static void symbol(Scan *s, char c, bool reverse)
 
 static void test_scan(void)
 {
-    Scan s = {.time = UINT32_MAX - 10000, .count = INT32_MAX - 10};
+    Scan s;
+    scan_init(&s, INT32_MAX - 10, UINT32_MAX - 10000);
     band(&s, 210, NARROW_COUNTS * 12);
     symbol(&s, '*', false);
     band(&s, 210, NARROW_COUNTS);
@@ -66,27 +74,37 @@ static void test_scan(void)
     for (unsigned tick = 0; tick < 150; ++tick) sample(&s, 210, 0);
     assert(s.detections == 0); /* a pause can't replace the trailing white margin */
     band(&s, 210, NARROW_COUNTS * 11);
-    assert(s.detections == 1 && s.last == 'L');
+    assert(s.detections == 1 && s.last == 'L' && s.direction == 1);
     band(&s, 210, NARROW_COUNTS * 12);
     assert(s.detections == 1); /* no re-send from persistent sensor state */
 
+    /* Either direction: the robot may meet a card from its far side. */
     for (unsigned reverse = 0; reverse <= 1; ++reverse) {
-        s = (Scan){0};
+        scan_init(&s, 0, 0);
         band(&s, 210, NARROW_COUNTS * 12);
         symbol(&s, '*', reverse);
         band(&s, 210, NARROW_COUNTS);
         symbol(&s, 'R', reverse);
         band(&s, 210, NARROW_COUNTS);
-        if (!reverse) { /* Multi-character payload, not a route command. */
-            symbol(&s, 'U', false);
-            band(&s, 210, NARROW_COUNTS);
-        }
         symbol(&s, '*', reverse);
         band(&s, 210, NARROW_COUNTS * 12);
-        assert(s.detections == 0);
+        assert(s.detections == 1 && s.last == 'R' && s.direction == (reverse ? -1 : 1));
     }
 
-    s = (Scan){0};
+    /* Multi-character payload, not a route command. */
+    scan_init(&s, 0, 0);
+    band(&s, 210, NARROW_COUNTS * 12);
+    symbol(&s, '*', false);
+    band(&s, 210, NARROW_COUNTS);
+    symbol(&s, 'R', false);
+    band(&s, 210, NARROW_COUNTS);
+    symbol(&s, 'U', false);
+    band(&s, 210, NARROW_COUNTS);
+    symbol(&s, '*', false);
+    band(&s, 210, NARROW_COUNTS * 12);
+    assert(s.detections == 0);
+
+    scan_init(&s, 0, 0);
     band(&s, 210, NARROW_COUNTS * 12);
     symbol(&s, '*', false);
     band(&s, 210, NARROW_COUNTS);

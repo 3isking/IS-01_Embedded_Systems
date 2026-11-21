@@ -4,7 +4,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "subsystem4/terrain.h"
-#include "subsystem2/junction_manual.h"
 
 /* One bit per owner. A network/terrain measurement fault alone is noncritical.
  * Sensor stops recover only through the controller's healthy-data dwell;
@@ -64,8 +63,6 @@ typedef struct {
     uint32_t left_encoder_invalid, right_encoder_invalid;
     bool measured_valid; /* both encoders initialised, no lost/ambiguous edges */
     RobotRouteStatus route;
-    uint32_t manual_id; /* latest request handled by the motor owner */
-    uint8_t manual_result;
 } RobotMotor;
 
 /* Last obstacle-scan decision (subsystem 5). Information only: it never
@@ -87,9 +84,6 @@ typedef struct {
     uint32_t motor_gap_max_ms, motor_missed_deadlines;
     uint8_t mode, faults, stop_latched;
     RobotObstacle obstacle;
-    /* Filled on the motor task's local copy only, never by a publisher. */
-    uint32_t manual_session;
-    JunctionRequest manual_request;
 } RobotSnapshot;
 
 typedef struct { int32_t left, right; bool valid; } RobotWheels;
@@ -100,8 +94,6 @@ typedef struct {
     int32_t origin[2], target[2];
     uint32_t align_start;
     bool resync;
-    uint32_t manual_session, manual_id, manual_stamp, manual_since;
-    uint8_t manual_result;
 } RobotRoute;
 
 typedef struct {

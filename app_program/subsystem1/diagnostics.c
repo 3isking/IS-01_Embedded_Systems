@@ -104,9 +104,16 @@ static void print_record(const RobotDiagnostic *r)
         tm_printf((UB*)"MOTION TEST: wheels lifted first; release then press GP20 when range CLEAR and encoders valid. Targets forward=%u/%u turn=%u/%u counts\n",
             (UW)v[0], (UW)v[1], (UW)v[2], (UW)v[3]);
         break;
-    case DIAG_BARCODE:
-        tm_printf((UB*)"BARCODE: Code39 %s\n", r->data.text);
+    case DIAG_BARCODE: {
+        /* value: character, direction, fit (1 edges, 2 peaks), RMS error per
+         * mille of narrow, narrow and wide in 1/16 encoder unit (left + right
+         * counts; one unit is pi * 63 mm / (2 * 2900) = 34.125 um). */
+        UW narrow_um = (UW)v[4] * 34125u / 16000u, wide_um = (UW)v[5] * 34125u / 16000u;
+        tm_printf((UB*)"BARCODE: *%c* read %s, %s fit, error %u.%03u narrow; narrow %u um, wide %u um\n",
+                  (INT)v[0], v[1] < 0 ? "backward" : "forward", v[2] == 1 ? "edge" : "peak",
+                  (UW)v[3] / 1000u, (UW)v[3] % 1000u, narrow_um, wide_um);
         break;
+    }
     case DIAG_US_CHANGE:
         tm_printf((UB*)"ultrasonic: >>> %s -> %s (filtered %d cm, raw %d, rise %d us, echo %d us, err=%d)\n",
             range_name(v[0]), range_name(v[1]), v[2], v[3], v[4], v[5], v[6]);

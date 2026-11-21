@@ -167,10 +167,6 @@ void motor_task(INT stacd, void *exinf)
             if (bypass_active(&bypass)) (void)bypass_abort(&bypass, BP_WHY_STOP);
 #endif
         } else if (robot_snapshot(&snapshot) == E_OK) {
-#if ROBOT_MANUAL_JUNCTION_AVAILABLE
-            snapshot.manual_request = junction_manual_take();
-            snapshot.manual_session = junction_manual_session();
-#endif
             const RobotWheels wheels = {enc.left_count, enc.right_count, enc.valid};
 #if ROBOT_BYPASS_ENABLE && !ROBOT_MOTION_TEST
             bool drive = ROBOT_DRIVE_ENABLE && !APP_TEST;
@@ -350,8 +346,7 @@ void motor_task(INT stacd, void *exinf)
             encoder_motor_reset(&encoder_control);
         RobotMotor motor = {.timestamp_ms = now,
             .left_duty = decision.left_duty, .right_duty = decision.right_duty,
-            .route = control.route.status, .manual_id = control.route.manual_id,
-            .manual_result = control.route.manual_result};
+            .route = control.route.status};
         /* Busy/not-ready reads contain placeholders. Retain the last valid
          * count values for display, explicitly marked unmeasured below. */
         bool counters_available = enc.valid || enc.read_status == ENCODER_READ_CAPTURE_INVALID;

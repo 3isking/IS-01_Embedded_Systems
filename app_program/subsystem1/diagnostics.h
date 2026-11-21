@@ -6,7 +6,8 @@
  * Result/fault records have a separate queue from replaceable routine data. */
 enum {
     DIAG_ODO, DIAG_ENCODER_FAULT, DIAG_MOTION_PHASE, DIAG_MOTION_WAIT,
-    DIAG_BARCODE, DIAG_US_CHANGE, DIAG_US_SAMPLE, DIAG_US_ERROR, DIAG_US_TIMING,
+    DIAG_BARCODE, /* value: char, dir, fit, error, narrow16, wide16 */
+    DIAG_US_CHANGE, DIAG_US_SAMPLE, DIAG_US_ERROR, DIAG_US_TIMING,
     DIAG_ENCODER_CAPTURE, DIAG_ENCODER_BYPASS,
     DIAG_OBSTACLE_BYPASS, /* value: phase, why, side, out_mm, pass_mm, attempt */
     DIAG_BYPASS_SKIP,     /* value: reason, stale, decision#, side, age, mode, failures */

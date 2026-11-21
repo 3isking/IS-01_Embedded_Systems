@@ -7,7 +7,7 @@ int main(void)
     assert(diagnostics_init() == E_OK);
     assert(diagnostics_start() == E_OK);
     RobotDiagnostic routine = {.kind = DIAG_ODO};
-    RobotDiagnostic result = {.kind = DIAG_BARCODE, .data.text = "F"};
+    RobotDiagnostic result = {.kind = DIAG_BARCODE, .data.value = {'F', -1, 1, 123, 700, 1750}};
     unsigned before = formatting_calls;
     for (unsigned i = 0; i < 1000; ++i)
         assert(diagnostic_send(&routine) == (i < 4));
@@ -17,7 +17,7 @@ int main(void)
     assert(queues[important_queue].count == 1 && dropped == 996);
     RobotDiagnostic received;
     assert(tk_rcv_mbf(important_queue, &received, TMO_POL) == sizeof(received));
-    assert(strcmp(received.data.text, "F") == 0);
+    assert(received.data.value[0] == 'F' && received.data.value[5] == 1750);
     print_record(&received);
     assert(formatting_calls == before + 1);
     for (unsigned i = 0; i < 100; ++i) diagnostic_send(&result);

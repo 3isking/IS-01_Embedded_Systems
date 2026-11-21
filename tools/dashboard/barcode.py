@@ -1,12 +1,15 @@
-"""Dashboard-side Code 39 timing fits. No dependencies and no robot commands.
+"""Raw GP28 threshold timings (robot/IS01/barcode/raw), for display only.
 
-Fit all A-Z templates in both directions directly to durations, rather than
-thresholding each run first. Error is RMS / fitted narrow width, NOT probability.
-Reversed letters can be identical to other letters: retain both candidates.
+The robot decodes barcodes itself (app_program/subsystem3/barcode_decode.h)
+and publishes what it read on robot/IS01/barcode/decoder (barcode_decoder.py).
+This module only reassembles the black/white run durations the firmware's
+fixed thresholds produce, so they can be compared with the robot's bars. No
+letters are guessed here and nothing is sent to the robot.
 """
-import math
 from collections import deque
 
+# Code 39 element patterns (9 elements, bar first, 1 = wide). Used to print
+# route cards (route_cards.py) and by the demo's pretend robot.
 _ALPHABET = "QGNTDJ7%40LSBIPF296-+X*/$V ZKRAHOE185MC3U.YW"
 _PATTERNS = (
     0x007, 0x00d, 0x013, 0x016, 0x019, 0x01c, 0x025, 0x02a, 0x031, 0x034,
@@ -18,76 +21,20 @@ _PATTERNS = (
 CODE39_PATTERNS = {ch: [(p >> (8 - i)) & 1 for i in range(9)]
                    for ch, p in zip(_ALPHABET, _PATTERNS)}
 PATTERNS = {ch: bits for ch, bits in CODE39_PATTERNS.items() if ch.isupper() or ch == "*"}
-MAX_ERROR = 0.35
-
-
-def _solve(matrix, vector):
-    rows = [list(map(float, row)) + [float(v)] for row, v in zip(matrix, vector)]
-    for col in range(3):
-        pivot = max(range(col, 3), key=lambda i: abs(rows[i][col]))
-        rows[col], rows[pivot] = rows[pivot], rows[col]
-        if abs(rows[col][col]) < 1e-9:
-            return None
-        scale = rows[col][col]
-        rows[col] = [v / scale for v in rows[col]]
-        for i in range(3):
-            if i != col:
-                scale = rows[i][col]
-                rows[i] = [a - scale * b for a, b in zip(rows[i], rows[col])]
-    return [row[3] for row in rows]
-
-
-def rank_runs(runs, framed=False):
-    """runs are (black, microseconds), in acquisition order. Rank possible A-Z."""
-    count = 29 if framed else 9   # * + gap + letter + gap + *
-    if len(runs) != count or any(b != (i % 2 == 0) for i, (b, _) in enumerate(runs)):
-        return []
-    if any(not math.isfinite(us) or us <= 0 for _, us in runs):
-        return []
-    candidates = []
-    for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
-        bits = PATTERNS[ch]
-        if framed:
-            bits = PATTERNS["*"] + [0] + bits + [0] + PATTERNS["*"]
-        for direction in ("forward", "backward"):
-            template = bits if direction == "forward" else bits[::-1]
-            # measured = narrow OR wide + signed optical edge bias.
-            design = [[1 - bit, bit, 1 if black else -1]
-                      for bit, (black, _) in zip(template, runs)]
-            matrix = [[sum(row[i] * row[j] for row in design) for j in range(3)]
-                      for i in range(3)]
-            vector = [sum(row[i] * us for row, (_, us) in zip(design, runs))
-                      for i in range(3)]
-            fit = _solve(matrix, vector)
-            if fit is None:
-                continue
-            narrow, wide, bias = fit
-            if narrow <= 0 or not 1.7 <= wide / narrow <= 4 or abs(bias) > narrow / 2:
-                continue
-            error = math.sqrt(sum((us - sum(a * b for a, b in zip(row, fit))) ** 2
-                                  for row, (_, us) in zip(design, runs)) / count) / narrow
-            if error > MAX_ERROR:
-                continue
-            candidates.append({"char": ch, "direction": direction, "error": round(error, 4),
-                               "narrow_us": round(narrow), "wide_us": round(wide),
-                               "bias_us": round(bias)})
-    return sorted(candidates, key=lambda c: (c["error"], c["char"], c["direction"]))[:5]
 
 
 def _uint(value):
     return type(value) is int and 0 <= value <= 0xffffffff
 
 
-class BarcodeTracker:
-    """Reassemble a bounded ring; never decode across missing/invalid batches."""
+class RunTracker:
+    """Reassemble a bounded ring of runs; never join across missing batches."""
 
     def __init__(self):
         self.runs = deque(maxlen=384)
         self.stream = self.expected = self.dropped = None
         self.last_packet = None
-        self.candidates = []
-        self.framed = None
-        self.notice = "Waiting for nine completed alternating runs."
+        self.notice = "Waiting for raw timing telemetry."
 
     def feed(self, packet):
         try:
@@ -104,7 +51,6 @@ class BarcodeTracker:
                 raise ValueError("non-alternating raw timing batch")
         except (KeyError, TypeError, ValueError) as error:
             self.runs.clear()
-            self.candidates, self.framed = [], None
             self.expected = self.last_packet = None
             self.notice = str(error)
             return self.snapshot()
@@ -117,27 +63,14 @@ class BarcodeTracker:
                           (self.runs and self.runs[-1][0] == incoming[0][0])))
         if discontinuity:
             self.runs.clear()
-            self.candidates, self.framed = [], None
         self.notice = ("Capture/transport gap: timing history reset." if discontinuity else
-                       "Guesses only. Equal fits in opposite directions are ambiguous.")
+                       "Fixed-threshold timings, for comparison with the robot's own bars.")
         self.stream, self.dropped = packet["stream"], packet["dropped"]
         self.expected = (packet["seq"] + len(widths)) & 0xffffffff
         self.last_packet = dict(packet, us=list(widths))
-        for i, run in enumerate(incoming):
-            self.runs.append(run)
-            if not run[0]:
-                continue
-            history = list(self.runs)
-            if len(history) >= 9:
-                self.candidates = rank_runs(history[-9:])
-            if len(history) >= 29:
-                framed = rank_runs(history[-29:], framed=True)
-                if framed:
-                    self.framed = {"seq": (packet["seq"] + i) & 0xffffffff,
-                                   "candidates": framed}
+        self.runs.extend(incoming)
         return self.snapshot()
 
     def snapshot(self):
         return {"runs": list(self.runs), "stream": self.stream, "next": self.expected,
-                "dropped": self.dropped, "candidates": self.candidates,
-                "framed": self.framed, "notice": self.notice}
+                "dropped": self.dropped, "notice": self.notice}

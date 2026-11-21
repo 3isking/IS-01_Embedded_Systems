@@ -25,15 +25,6 @@ for direction in 1 2 3; do
         "$root/app_program/robot_control.c" -o "$work/test_ir_junction"
     "$work/test_ir_junction"
 done
-"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" -I"$root/testing/host" \
-    -DROBOT_JUNCTION_STOP_ONLY=0 -DAPP_JUNCTION_TEST=1 "$root/testing/integration/test_manual_junction.c" \
-    "$root/app_program/robot_control.c" -o "$work/test_manual_junction"
-"$work/test_manual_junction"
-"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/testing/host" \
-    -DAPP_JUNCTION_TEST=1 "$root/testing/integration/test_mqtt_budget.c" \
-    "$root/app_program/runtime_stats.c" -o "$work/test_junction_mqtt"
-"$work/test_junction_mqtt"
-PYTHONDONTWRITEBYTECODE=1 python3 "$root/testing/integration/test_dashboard_junction.py"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
     "$root/testing/integration/test_line_classify.c" \
     "$root/app_program/robot_control.c" -o "$work/test_line_classify"
@@ -41,14 +32,6 @@ PYTHONDONTWRITEBYTECODE=1 python3 "$root/testing/integration/test_dashboard_junc
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
     "$root/testing/integration/test_barcode_sensor.c" -o "$work/test_barcode_sensor"
 "$work/test_barcode_sensor"
-"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
-    "$root/testing/integration/test_code39.c" -o "$work/test_code39"
-"$work/test_code39"
-# Keep the old 5 ms acquisition timing covered as well as the configured rate.
-"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
-    -DCODE39_TEST_SAMPLE_US=5000 \
-    "$root/testing/integration/test_code39.c" -o "$work/test_code39_5ms"
-"$work/test_code39_5ms"
 for ultrasonic_stop in 0 1; do
     for smp in 0 1; do
         "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \

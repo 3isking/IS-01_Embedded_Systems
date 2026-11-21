@@ -1,5 +1,6 @@
 /* One owner for the IR ADC and GP20 calibration. GP26/27 steer; GP28 decodes
- * framed route characters and streams raw timing/ADC data for diagnostics.
+ * *LETTER* route frames here, on the robot (barcode_decode.h), and streams the
+ * decoder's bars/frames plus raw timing/ADC data for the dashboard to display.
  * Buffered telemetry never waits on serial or the network.
  * Register-level access avoids mixing SDK headers with kernel headers. */
 #include "line_sensors.h"
@@ -8,15 +9,15 @@
 #include "../subsystem1/telemetry.h"
 #include "../runtime_stats.h"
 #include "barcode_adc.h"
-#include "../subsystem2/drv_encoder.h" /* read-only position for the ADC stream */
+#include "../subsystem2/drv_encoder.h" /* read-only wheel position: barcodes in distance */
+#include "../subsystem1/diagnostics.h"
 #include "barcode_capture.h"
+#include "barcode_decode.h"
 #include "barcode_sensor.h"
 #include "ir_junction.h"
-#if ROBOT_BARCODE_ROUTE_AVAILABLE
-#include "../subsystem1/diagnostics.h"
-#include "barcode_nav.h"
-static BarcodeNav barcode_nav;
-#endif
+
+#define BARCODE_DECODE_FLUSH_US 250000u /* send decoded bars at least this often */
+static BarcodeDecoder barcode_decoder; /* line task only */
 
 #define ADC_BASE_ADDR   0x4004C000u
 #define ADC_CS_REG      (ADC_BASE_ADDR + 0x00u)
@@ -187,14 +188,13 @@ void line_sensors_task(INT stacd, void *exinf)
     bool barcode_calibrated = white[2] <= 4095 && black[2] <= 4095 &&
                               (contrast >= 200 || contrast <= -200);
     BarcodeThresholds barcode_thresholds = barcode_sensor_thresholds(white[2], black[2]);
-#if ROBOT_BARCODE_ROUTE_AVAILABLE
-    const BarcodeThresholds route_thresholds = barcode_thresholds_for_levels(
-        white[2], black[2], ROBOT_ROUTE_BLACK_LEVEL, ROBOT_ROUTE_WHITE_LEVEL);
+    barcode_decode_init(&barcode_decoder, white[2], black[2]);
+    BarcodeDecodeCursor decode_sent = {0};
+    uint32_t decode_last_flush = 0;
     uint32_t barcode_seq = 0;
     uint8_t barcode_char = 0;
-#endif
     if (!barcode_calibrated)
-        tm_printf((UB*)"BARCODE: GP28 calibration invalid; timing capture and route decoding disabled\n");
+        tm_printf((UB*)"BARCODE: GP28 calibration invalid; timing capture and decoding disabled\n");
     IrJunction junction = {0};
     for (;;) {
         UW work_start = in_w(TIMER_TIMERAWL);
@@ -226,24 +226,34 @@ void line_sensors_task(INT stacd, void *exinf)
                                                   line.state != ROBOT_LINE_FAULT);
         line.edge_mask = junction.edge_mask;
         line.edge_ms = junction.edge_ms;
-#if ROBOT_BARCODE_ADC_STREAM || ROBOT_BARCODE_ROUTE_AVAILABLE
         EncoderReading wheels;
-        encoder_read(&wheels); /* bounded snapshot; share it with the ADC stream */
-#endif
-#if ROBOT_BARCODE_ROUTE_AVAILABLE
-        char decoded = barcode_nav_sample(&barcode_nav, &route_thresholds, line.raw[2], sample_us,
-            adc_ok && barcode_calibrated && wheels.read_status == ENCODER_READ_OK,
-            wheels.left_count, wheels.right_count);
-        if (decoded) {
-            barcode_char = (uint8_t)decoded;
+        encoder_read(&wheels); /* bounded snapshot; shared with the ADC stream */
+        /* Decoded here, with or without a dashboard. A frame takes effect at
+         * once (junction_route.h reads barcode_seq); only the report waits. */
+        if (barcode_decode_sample(&barcode_decoder, line.raw[2], sample_us,
+                                  wheels.left_count, wheels.right_count,
+                                  adc_ok && wheels.read_status == ENCODER_READ_OK)) {
+            const BarcodeFrame *f = &barcode_decoder.frame;
+            barcode_char = (uint8_t)f->character;
             ++barcode_seq;
-            (void)diagnostic_send(&(RobotDiagnostic){.kind = DIAG_BARCODE,
-                                                    .data.text = {decoded, '\0'}});
+            (void)diagnostic_send(&(RobotDiagnostic){.kind = DIAG_BARCODE, .data.value = {
+                f->character, f->direction, f->method, f->error, f->narrow16, f->wide16}});
         }
         line.barcode_char = barcode_char;
         line.barcode_seq = barcode_seq;
-#endif
         (void)robot_publish_line(&line);
+        /* Report bars in small batches and every frame at once. A full queue
+         * keeps the cursor: retried next sample, nothing waits. */
+        uint32_t unsent = barcode_decoder.bar_seq - decode_sent.bars;
+        if (barcode_decoder.frame_seq != decode_sent.frames || unsent >= BARCODE_REPORT_BARS - 2u ||
+            (unsent && sample_us - decode_last_flush >= BARCODE_DECODE_FLUSH_US)) {
+            BarcodeDecodeBatch report;
+            if (barcode_decode_pending(&barcode_decoder, &decode_sent, &report) &&
+                telem_barcode_decode(&report)) {
+                barcode_decode_sent(&decode_sent, &report);
+                decode_last_flush = sample_us;
+            }
+        }
 #if ROBOT_BARCODE_ADC_STREAM
         /* Raw values need no calibration; a full handover queue drops the
          * batch and counts it rather than delaying acquisition. */

@@ -68,12 +68,6 @@ RobotDecision robot_control_with_wheels(RobotControl *c, const RobotSnapshot *s,
     s = &without_range;
     c->latched &= (uint8_t)~ROBOT_FAULT_RANGE;
 #endif
-#if ROBOT_JUNCTION_AVAILABLE
-    const JunctionRequest *manual = NULL;
-#if ROBOT_MANUAL_JUNCTION_AVAILABLE
-    manual = junction_route_manual_input(&c->route, s, now);
-#endif
-#endif
     c->latched |= s->stop_latched;
     c->latched |= s->faults & (ROBOT_FAULT_MOTOR | ROBOT_FAULT_SYSTEM);
     if (c->latched & ~ROBOT_SENSOR_FAULTS) {
@@ -227,7 +221,7 @@ RobotDecision robot_control_with_wheels(RobotControl *c, const RobotSnapshot *s,
     }
 #if ROBOT_JUNCTION_AVAILABLE
     RobotDecision route_decision;
-    if (junction_route_step(c, &s->line, wheels, manual, now, new_junction, &route_decision))
+    if (junction_route_step(c, &s->line, wheels, now, new_junction, &route_decision))
         return route_decision;
 #endif
     int16_t prev_error = c->last_error;

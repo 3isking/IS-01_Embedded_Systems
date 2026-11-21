@@ -10,6 +10,7 @@ static unsigned attempts, failures, event_takes, status_len, event_len, event_co
 static unsigned fail_at, cost_us, now_us, armed, formats;
 static unsigned raw_len, raw_count, raw_takes;
 static unsigned adc_len, adc_count, adc_takes;
+static unsigned decode_len, decode_count, decode_takes;
 static char first_byte[16];
 mqtt_client_t *mqtt_client_new(void) { return &fake_client; }
 int mqtt_client_is_connected(mqtt_client_t *c) { return c && c->connected; }
@@ -73,64 +74,19 @@ int telem_net_barcode_adc(char *buf, int max)
     memset(buf, 'D', adc_len);
     return (int)adc_len;
 }
+int telem_net_barcode_decode(char *buf, int max)
+{
+    if (!decode_count) return 0;
+    assert(decode_len < (unsigned)max);
+    --decode_count; ++decode_takes;
+    memset(buf, 'B', decode_len);
+    return (int)decode_len;
+}
 int telem_net_log_peek(char *buf, int max) { (void)buf; (void)max; return 0; }
 int telem_net_log_consume(int size) { (void)size; return 1; }
-#if APP_JUNCTION_TEST
-#include "../../app_program/subsystem2/junction_manual.h"
-#define MQTT_USERNAME "test_robot"
-#define MQTT_PASSWORD "test_fixture"
-#define LWIP_RAND() 0xdeu
-static mqtt_request_cb_t on_suback;
-static mqtt_incoming_publish_cb_t on_publish;
-static mqtt_incoming_data_cb_t on_payload;
-static uint32_t session;
-static unsigned offers;
-static uint8_t offered[JUNCTION_MANUAL_BYTES];
-void junction_manual_set_session(uint32_t value) { session = value; }
-uint32_t junction_manual_session(void) { return session; }
-void junction_manual_receive(const uint8_t *data) { memcpy(offered, data, sizeof(offered)); ++offers; }
-void mqtt_set_inpub_callback(mqtt_client_t *c, mqtt_incoming_publish_cb_t pub,
-                             mqtt_incoming_data_cb_t body, void *arg)
-{
-    assert(c == &fake_client && !arg);
-    on_publish = pub;
-    on_payload = body;
-}
-err_t mqtt_subscribe(mqtt_client_t *c, const char *topic, u8_t qos, mqtt_request_cb_t cb, void *arg)
-{
-    assert(c == &fake_client && !strcmp(topic, JUNCTION_MANUAL_TOPIC) && !qos && !arg);
-    on_suback = cb;
-    return ERR_OK;
-}
-#endif
+/* Publish-only: no mqtt_subscribe/mqtt_set_inpub_callback stubs exist, so
+ * this test stops linking if the client ever subscribes to anything. */
 #include "../../lib/liblwip/sysdepend/pico_rp2040/mqtt_utk.c"
-#if APP_JUNCTION_TEST
-static void test_downlink(void)
-{
-    static const uint8_t body[] = "000000de000003e8000000992";
-    connection_cb(&fake_client, NULL, MQTT_CONNECT_ACCEPTED);
-    assert(!session && on_publish && on_payload && on_suback);
-    on_suback(NULL, ERR_MEM);
-    assert(!session);
-    on_suback(NULL, ERR_OK);
-    assert(session == 0xdeu);
-    on_publish(NULL, "robot/IS01/event", JUNCTION_MANUAL_BYTES);
-    on_payload(NULL, body, JUNCTION_MANUAL_BYTES, MQTT_DATA_FLAG_LAST);
-    on_publish(NULL, JUNCTION_MANUAL_TOPIC, JUNCTION_MANUAL_BYTES + 1u);
-    on_payload(NULL, body, JUNCTION_MANUAL_BYTES + 1u, MQTT_DATA_FLAG_LAST);
-    on_publish(NULL, JUNCTION_MANUAL_TOPIC, JUNCTION_MANUAL_BYTES);
-    on_payload(NULL, body, 4, MQTT_DATA_FLAG_LAST);
-    assert(!offers);
-    on_publish(NULL, JUNCTION_MANUAL_TOPIC, JUNCTION_MANUAL_BYTES);
-    on_payload(NULL, body, 4, 0);
-    assert(!offers);
-    on_payload(NULL, body + 4, JUNCTION_MANUAL_BYTES - 4u, MQTT_DATA_FLAG_LAST);
-    assert(offers == 1 && !memcmp(body, offered, JUNCTION_MANUAL_BYTES));
-    connection_cb(&fake_client, NULL, 1);
-    assert(!session);
-    puts("MQTT manual subscription passed (SUBACK, topic, bounded fragments, disconnect).");
-}
-#endif
 int main(void)
 {
     client = &fake_client;
@@ -208,10 +164,26 @@ int main(void)
            first_byte[3] == 'D' && adc_takes == 7 && adc_count == 0);
     assert(event_takes == takes && event_count == 1);
     cost_us = 0; event_count = 0;
+
+    /* The robot's decoder results: right after status, before raw timings,
+     * at most TELEM_BARCODE_DECODE_PER_TICK per tick, outside the byte cap. */
+    _Static_assert(TELEM_BARCODE_DECODE_PER_TICK == 2, "update the counts below");
+    attempts = 0; status_len = 600; decode_len = 450; decode_count = 3; raw_len = 200; raw_count = 1;
+    telem_timeout(NULL);
+    assert(attempts == 3 && first_byte[0] == 'S' && first_byte[1] == 'B' && first_byte[2] == 'B');
+    assert(decode_takes == 2 && decode_count == 1); /* raw taken, but waits for the 768-byte cap */
+    attempts = 0; status_len = 0;
+    telem_timeout(NULL);
+    assert(attempts == 2 && first_byte[0] == 'B' && first_byte[1] == 'R' && decode_count == 0);
+    /* A rejected decoder packet is retried unchanged, and nothing else goes. */
+    attempts = 0; decode_count = 1; raw_count = 1; fail_at = 1;
+    failed_before = failures;
+    telem_timeout(NULL);
+    assert(attempts == 1 && decode_takes == 4 && raw_count == 1 && failures == failed_before + 1);
+    attempts = 0; fail_at = 0;
+    telem_timeout(NULL);
+    assert(attempts == 2 && first_byte[0] == 'B' && first_byte[1] == 'R' && decode_takes == 4);
     assert(formats == 0);
-    puts("MQTT budget passed (no formatting, retained events/raw timings/ADC, time/byte caps).");
-#if APP_JUNCTION_TEST
-    test_downlink();
-#endif
+    puts("MQTT budget passed (publish-only, no formatting, retained decoder/events/raw timings/ADC, caps).");
     return 0;
 }

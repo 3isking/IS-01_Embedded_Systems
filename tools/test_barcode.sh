@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
-# Raw acquisition -> prepared MQTT timings -> dashboard A-Z hypotheses.
+# On-robot decoding -> prepared MQTT (decoder, raw timings, raw ADC) -> dashboard display.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/barcode-tests.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
+    "$root/testing/integration/test_barcode_decode.c" -lm -o "$work/test_barcode_decode"
+"$work/test_barcode_decode"
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/testing/host" -I"$root/app_program" \
+    "$root/testing/integration/test_diagnostics.c" -o "$work/test_diagnostics"
+"$work/test_diagnostics"
 for test in barcode_capture barcode_adc telemetry_pipeline mqtt_budget; do
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/testing/host" \
         "$root/testing/integration/test_${test}.c" \
@@ -12,4 +18,5 @@ for test in barcode_capture barcode_adc telemetry_pipeline mqtt_budget; do
 done
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/testing/integration/test_dashboard_barcode.py"
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/testing/integration/test_dashboard_barcode_adc.py"
+PYTHONDONTWRITEBYTECODE=1 python3 "$root/testing/integration/test_dashboard_decoder.py"
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/testing/integration/test_dashboard_routes.py"

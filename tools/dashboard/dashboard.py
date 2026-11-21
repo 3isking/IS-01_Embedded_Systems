@@ -9,10 +9,12 @@ it works on a network with no internet access.
     python tools/dashboard/dashboard.py --demo     # fake robot, no broker needed
 
 Then open http://localhost:8080
-Read-only by default. --junction-test enables a local, one-shot test downlink.
+
+A frontend only: it subscribes and displays, and never publishes anything, so
+it cannot change what the robot does. Barcodes are decoded on the robot
+(app_program/subsystem3/barcode_decode.h); the robot works without this page.
 """
 import argparse
-import hmac
 import json
 import math
 import os
@@ -24,13 +26,18 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from barcode import BarcodeTracker, PATTERNS
+from barcode import PATTERNS, RunTracker
 from barcode_adc import AdcTracker, stop_go_scan
+from barcode_decoder import DecoderView
 from route_cards import route_cards
-from junction_test import ACTIONS, COMMAND_TOPIC, TELEMETRY_TOPIC, JunctionTest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPLAY = 400            # recent messages replayed to a browser that connects late
+
+
+def _robot(topic):
+    """robot/IS01/barcode/adc -> robot/IS01"""
+    return topic.rsplit("/barcode/", 1)[0]
 
 
 class Hub:
@@ -41,47 +48,57 @@ class Hub:
         self.clients = []
         self.recent = []
         self.last_status = None     # latest telemetry packet, always replayed
-        self.junction_payload = None
-        self.junction_rx = 0.0
-        self.barcode_trackers = {}
-        self.last_barcodes = {}
+        self.adc, self.runs, self.decoders = {}, {}, {}
+        self.last_barcodes = {}     # newest display message per barcode topic
         self.broker = {"type": "broker", "state": "connecting", "detail": ""}
+
+    def _adc_message(self, robot, base):
+        """The ADC trace with the robot's own bars drawn on it."""
+        tracker, decoder = self.adc.get(robot), self.decoders.get(robot)
+        snapshot = tracker.snapshot(decoder.bars if decoder else ())
+        return dict(base, payload="", adc=snapshot)
+
+    def _barcode(self, message):
+        topic = message["topic"]
+        robot = _robot(topic)
+        try:
+            packet = json.loads(message["payload"])
+        except (ValueError, TypeError):
+            packet = {}
+        out = []
+        if topic.endswith("/barcode/adc"):
+            self.adc.setdefault(robot, AdcTracker()).feed(packet)
+            out.append(self._adc_message(robot, message))
+        elif topic.endswith("/barcode/raw"):
+            out.append(dict(message, barcode=self.runs.setdefault(robot, RunTracker()).feed(packet)))
+        else:   # /barcode/decoder
+            view = self.decoders.setdefault(robot, DecoderView())
+            out.append(dict(message, payload="", decoder=view.feed(packet, message["rx"])))
+            adc_topic = robot + "/barcode/adc"
+            if robot in self.adc and adc_topic in self.last_barcodes:
+                out.append(self._adc_message(robot, self.last_barcodes[adc_topic]))
+        for m in out:
+            self.last_barcodes[m["topic"]] = m
+        return out
 
     def publish(self, message):
         with self.lock:
+            out = [message]
             if message["type"] == "broker":
                 self.broker = message
-                if message["state"] != "connected":
-                    self.junction_payload = None
-            elif message.get("topic", "").endswith(("/barcode/raw", "/barcode/adc")):
-                topic = message["topic"]
-                adc = topic.endswith("/adc")
-                tracker = self.barcode_trackers.setdefault(
-                    topic, AdcTracker() if adc else BarcodeTracker())
-                try:
-                    packet = json.loads(message["payload"])
-                except (ValueError, TypeError):
-                    packet = {}
-                snapshot = tracker.feed(packet)
-                if adc:     # the browser needs the analysis, not 400 bytes of hex
-                    message = dict(message, payload="", adc=snapshot)
-                else:
-                    message = dict(message, barcode=snapshot)
-                self.last_barcodes[topic] = message
+            elif message.get("topic", "").endswith(("/barcode/raw", "/barcode/adc", "/barcode/decoder")):
+                out = self._barcode(message)
+            elif message.get("topic", "").endswith("/telemetry"):
+                self.last_status = message
             else:
-                if message.get("topic", "").endswith("/telemetry"):
-                    self.last_status = message
-                    if message["topic"] == TELEMETRY_TOPIC and not message.get("retained"):
-                        self.junction_payload = message["payload"]
-                        self.junction_rx = time.monotonic()
-                else:
-                    self.recent.append(message)
-                    del self.recent[:-REPLAY]
-            for q in self.clients:
-                try:
-                    q.put_nowait(message)
-                except queue.Full:
-                    pass                # slow browser: drop, never block MQTT
+                self.recent.append(message)
+                del self.recent[:-REPLAY]
+            for m in out:
+                for q in self.clients:
+                    try:
+                        q.put_nowait(m)
+                    except queue.Full:
+                        pass            # slow browser: drop, never block MQTT
 
     def attach(self):
         q = queue.Queue(maxsize=2000)
@@ -108,6 +125,7 @@ def message(topic, payload):
 
 
 # ---------------------------------------------------------------- MQTT 3.1.1
+# Subscribe only. No PUBLISH packet is ever built here.
 
 def _string(text):
     data = text.encode()
@@ -146,7 +164,7 @@ def _take_packet(buffer):
     return first >> 4, first & 0x0F, body
 
 
-def mqtt_loop(hub, args, junction_test=None):
+def mqtt_loop(hub, args):
     keepalive = 30
     while True:
         sock = None
@@ -167,14 +185,9 @@ def mqtt_loop(hub, args, junction_test=None):
             for topic in args.topic:
                 subscribe += _string(topic) + b"\x00"       # QoS 0
             sock.sendall(_packet(0x82, subscribe))
-            sock.settimeout(0.1 if junction_test else 1.0)
+            sock.settimeout(1.0)
             buffer, last_ping, last_rx = bytearray(), time.time(), time.time()
-            connected = False
             while True:
-                if connected and junction_test:
-                    body = junction_test.take()
-                    if body:
-                        sock.sendall(_packet(0x30, _string(COMMAND_TOPIC) + body))  # QoS 0, no retain
                 try:
                     chunk = sock.recv(4096)
                     if not chunk:
@@ -191,7 +204,6 @@ def mqtt_loop(hub, args, junction_test=None):
                     if kind == 2:                           # CONNACK
                         if data[1] != 0:
                             raise ConnectionError(f"broker refused (code {data[1]})")
-                        connected = True
                         hub.publish({"type": "broker", "state": "connected",
                                      "detail": f"{args.broker}:{args.port}"})
                     elif kind == 3:                         # PUBLISH
@@ -210,8 +222,6 @@ def mqtt_loop(hub, args, junction_test=None):
                     raise ConnectionError("broker silent")
         except (OSError, ValueError, IndexError, struct.error) as error:
             hub.publish({"type": "broker", "state": "down", "detail": str(error)})
-            if junction_test:
-                junction_test.discard()
             time.sleep(2)
         finally:
             if sock:
@@ -224,33 +234,69 @@ def mqtt_loop(hub, args, junction_test=None):
 # ----------------------------------------------------------------- demo data
 
 class DemoBarcode:
-    """A pretend GP28 crossing capital letters, blurred as on the robot (narrow
-    bars only reach ~53% of black) and moving stop-go as the robot does at low
-    duty. Each 200 ms tick gives one raw-ADC packet with encoder positions and
-    the runs the firmware's 550/500 thresholds make from the same samples, so
-    the page shows the thresholds missing bars and pauses spoiling time widths
-    while the distance decode still reads the letter."""
+    """A pretend robot crossing capital letters (*A*, *B* backward, *C*, ...),
+    blurred as on the robot (narrow bars only reach ~53% of black) and moving
+    stop-go as it does at low duty. Each 200 ms tick gives one raw-ADC packet
+    with encoder positions, the runs the firmware's 550/500 thresholds make
+    from the same samples, and the decoder messages the robot would publish:
+    this pretend robot knows where it laid each bar, so it reports those."""
+
+    NARROW, WIDE, SIGMA = 38, 96, 26
 
     def __init__(self):
         self.rng = random.Random(1)
         self.levels, self.positions, self.letter, self.pos = [], [], 0, 0
         self.t = self.seq = self.run_seq = 0
         self.black, self.edge, self.runs = False, None, []
+        self.pending_bars, self.pending_frames = [], []
+        self.bar_seq = self.frame_seq = 0
+
+    def _queue_letter(self):
+        ch = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[self.letter % 26]
+        bits = PATTERNS["*"] + [0] + PATTERNS[ch] + [0] + PATTERNS["*"]
+        backward = self.letter % 2 == 1
+        if backward:
+            bits = bits[::-1]
+        self.letter += 1
+        levels, positions, edges = stop_go_scan(bits, self.rng, narrow=self.NARROW, wide=self.WIDE,
+                                                sigma=self.SIGMA, quiet=800)
+        start = self.pos
+        self.levels += levels
+        self.positions += [start + p for p in positions]
+        self.pos = self.positions[-1] + 3
+        phi = lambda z: 0.5 * (1 + math.erf(z / math.sqrt(2)))
+        for a, b in edges:
+            centre = (a + b) / 2
+            peak = sum(phi((y - centre) / self.SIGMA) - phi((x - centre) / self.SIGMA) for x, y in edges)
+            self.pending_bars.append((start + round(a), start + round(b), round(1000 * peak)))
+        self.pending_frames.append({
+            "char": ch, "dir": -1 if backward else 1, "fit": "peaks",
+            "err": self.rng.randint(80, 140), "narrow16": 16 * self.NARROW, "wide16": 16 * self.WIDE,
+            "start": start + round(edges[0][0]), "end": start + round(edges[-1][1]),
+            "ready": start + round(edges[-1][1]) + 3 * self.NARROW})
+
+    def _decoder_messages(self, reached):
+        out = []
+        while self.pending_bars and self.pending_bars[0][1] <= reached:
+            ready = []
+            while self.pending_bars and self.pending_bars[0][1] <= reached and len(ready) < 8:
+                ready.append(list(self.pending_bars.pop(0)))
+            msg = {"v": 1, "stream": 0, "seq": self.bar_seq, "lost": 0, "swing": 30, "bars": ready}
+            self.bar_seq += len(ready)
+            out.append(msg)
+        if self.pending_frames and self.pending_frames[0]["ready"] <= reached:
+            frame = self.pending_frames.pop(0)
+            del frame["ready"]
+            self.frame_seq += 1
+            out.append({"v": 1, "stream": 0, "seq": self.bar_seq, "lost": 0, "swing": 30, "bars": [],
+                        "frame": dict(frame, seq=self.frame_seq)})
+        return [("/barcode/decoder", m) for m in out]
 
     def tick(self):
         while len(self.levels) < 50:
-            ch = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[self.letter % 26]
-            bits = PATTERNS["*"] + [0] + PATTERNS[ch] + [0] + PATTERNS["*"]
-            if self.letter % 2:
-                bits = bits[::-1]
-            self.letter += 1
-            levels, positions = stop_go_scan(bits, self.rng, quiet=800)
-            start = self.pos
-            self.levels += levels
-            self.positions += [start + p for p in positions]
-            self.pos = self.positions[-1] + 3
+            self._queue_letter()
         moves = [0] + [b - a for a, b in zip(self.positions[:50], self.positions[1:50])]
-        p0 = self.positions[0]
+        p0, reached = self.positions[0], self.positions[49]
         del self.positions[:50]
         raws, steps, first = [], [], None
         for level in self.levels[:50]:
@@ -281,7 +327,7 @@ class DemoBarcode:
                 "t_us": self.t & 0xffffffff, "us": [us for _, us in batch],
                 "black": sum(1 << i for i, (b, _) in enumerate(batch) if b)}))
             self.run_seq += len(batch)
-        return out
+        return out + self._decoder_messages(reached)
 
 
 def demo_loop(hub, base):
@@ -289,6 +335,7 @@ def demo_loop(hub, base):
     hub.publish({"type": "broker", "state": "connected", "detail": "DEMO DATA - not the robot"})
     seq, boot, mm, glitch = 0, time.time(), 0, 0
     barcode = DemoBarcode()
+    route_char = 0
     while True:
         t = int((time.time() - boot) * 1000)
         cycle = (t // 1000) % 40
@@ -301,21 +348,24 @@ def demo_loop(hub, base):
             mode, stop, duty = 5, 2, [0, 0]
         speed = 110 + random.randint(-8, 8) if duty[0] else 0
         mm += speed // 5
+        for topic, packet in barcode.tick():
+            hub.publish(message(base + topic, json.dumps(packet).encode()))
+            if packet.get("frame"):
+                route_char = ord(packet["frame"]["char"])
         status = {"seq": seq, "t": t, "mode": mode, "fault": stop, "stop": stop,
                   "line": {"st": 1, "err": int(300 * math.sin(t / 900)), "age": 2},
                   "range": {"cm": rng_cm + random.randint(-2, 2), "st": rng_st, "age": 40},
                   "duty": duty, "odo": {"valid": 0 if stop else 1, "mm": mm, "mm_s": speed},
                   "hump": {"st": 1, "flags": 9, "pitch": int(40 * math.sin(t / 3000)),
                            "h": 0, "peak": 0, "max": 12},
-                  "ctl": {"gap_max": 12, "miss": 0, "encoder_fb": 1}, "drop": 0}
+                  "ctl": {"gap_max": 12, "miss": 0, "encoder_fb": 1}, "drop": 0,
+                  "route": [route_char, 0, 0, 0]}
         hub.publish(message(base + "/telemetry", json.dumps(status).encode()))
         if seq % 5 == 0:
             glitch += random.random() < 0.3
             hub.publish(message(base + "/log", (
                 f"ODO: left={mm * 14} right={mm * 14} distance={mm} mm speed={speed} mm/s "
                 f"yaw=0 mdeg valid=1 invalid=0/0 glitch=0/{glitch}\n").encode()))
-        for topic, packet in barcode.tick():
-            hub.publish(message(base + topic, json.dumps(packet).encode()))
         if cycle == 20 and seq % 5 == 0:
             hub.publish(message(base + "/event", json.dumps(
                 {"t": t, "src": "ultra", "evt": "side", "v": 1}).encode()))
@@ -329,8 +379,10 @@ def demo_loop(hub, base):
 
 
 # ---------------------------------------------------------------------- HTTP
+# GET only: the page, the route map (read from config/barcode_routes.def) and
+# the event stream. No handler accepts POST, so nothing can reach the robot.
 
-def make_handler(hub, junction_test=None):
+def make_handler(hub):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
@@ -343,46 +395,6 @@ def make_handler(hub, junction_test=None):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(payload)
-
-        def local_host(self):
-            port = self.server.server_address[1]
-            suffix = f":{port}" if port != 80 else ""
-            host = self.headers.get("Host")
-            return host if host in (f"localhost{suffix}", f"127.0.0.1{suffix}") else None
-
-        def do_POST(self):
-            if self.path != "/junction-test":
-                self.send_error(404)
-                return
-            host = self.local_host()
-            if (not junction_test or not host or self.headers.get("Origin") != f"http://{host}" or
-                not hmac.compare_digest(self.headers.get("X-Junction-Key", "").encode(),
-                                        junction_test.key.encode())):
-                self.json_response(403, {"error": "Local junction test not authorized"})
-                return
-            try:
-                size = int(self.headers.get("Content-Length", "0"))
-                if (self.headers.get_content_type() != "application/json" or
-                    self.headers.get("Transfer-Encoding") or not 1 <= size <= 64):
-                    raise ValueError
-                self.connection.settimeout(2)
-                data = json.loads(self.rfile.read(size))
-                action = data.get("action") if isinstance(data, dict) else None
-                if type(action) is not str or action not in ACTIONS:
-                    raise ValueError
-            except (ValueError, OSError):
-                self.json_response(400, {"error": "Expected one junction action"})
-                return
-            try:
-                with hub.lock:
-                    if hub.broker["state"] != "connected":
-                        raise ValueError("Broker is not connected")
-                    result = junction_test.queue_action(action, hub.junction_payload,
-                                                        time.monotonic() - hub.junction_rx)
-            except ValueError as error:
-                self.json_response(409, {"error": str(error)})
-                return
-            self.json_response(202, result)  # robot ACK comes from live telemetry
 
         def do_GET(self):
             if self.path in ("/", "/index.html"):
@@ -400,13 +412,6 @@ def make_handler(hub, junction_test=None):
                 except (OSError, ValueError) as error:
                     data, status = {"error": str(error)}, 500
                 self.json_response(status, data)
-            elif self.path == "/junction-test":
-                if not junction_test:
-                    self.json_response(200, {"enabled": False})
-                elif self.local_host():
-                    self.json_response(200, {"enabled": True, "key": junction_test.key})
-                else:
-                    self.json_response(403, {"error": "Open this dashboard on localhost"})
             elif self.path == "/events":
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
@@ -431,7 +436,7 @@ def make_handler(hub, junction_test=None):
 
 
 def main():
-    p = argparse.ArgumentParser(description="IS-01 robot health dashboard")
+    p = argparse.ArgumentParser(description="IS-01 robot health dashboard (display only)")
     p.add_argument("--broker", default="127.0.0.1", help="Mosquitto host (default: this laptop)")
     p.add_argument("--port", type=int, default=1883)
     p.add_argument("--username")
@@ -442,20 +447,13 @@ def main():
                    help="0.0.0.0 lets other devices on the network open the page")
     p.add_argument("--http-port", type=int, default=8080)
     p.add_argument("--demo", action="store_true", help="fake robot data, no broker")
-    p.add_argument("--junction-test", action="store_true", help="local, authenticated one-shot junction controls")
     args = p.parse_args()
     args.topic = args.topic or ["robot/#"]
-    junction_test = None
-    if args.junction_test:
-        if args.demo or args.http_host != "127.0.0.1" or not args.username or not args.password:
-            p.error("--junction-test needs a localhost dashboard, no --demo, and an authenticated broker login "
-                    "(--username and DASHBOARD_MQTT_PASSWORD or --password)")
-        junction_test = JunctionTest()
 
     hub = Hub()
-    worker = (lambda: demo_loop(hub, "robot/IS01")) if args.demo else (lambda: mqtt_loop(hub, args, junction_test))
+    worker = (lambda: demo_loop(hub, "robot/IS01")) if args.demo else (lambda: mqtt_loop(hub, args))
     threading.Thread(target=worker, daemon=True).start()
-    server = ThreadingHTTPServer((args.http_host, args.http_port), make_handler(hub, junction_test))
+    server = ThreadingHTTPServer((args.http_host, args.http_port), make_handler(hub))
     server.daemon_threads = True
     source = "DEMO data" if args.demo else f"MQTT {args.broker}:{args.port} {args.topic}"
     print(f"Dashboard: http://localhost:{args.http_port}   ({source})   Ctrl+C to stop")

@@ -106,16 +106,10 @@ ifeq ($(TEST),1)
 TEST_SUFFIX := _test
 endif
 
-# Opt-in track test only; the normal MQTT client remains publish-only.
-JUNCTION_TEST ?= 0
-ifneq ($(filter $(JUNCTION_TEST),0 1),$(JUNCTION_TEST))
-$(error Unknown JUNCTION_TEST '$(JUNCTION_TEST)'; use 0 or 1)
-endif
-ifeq ($(JUNCTION_TEST),1)
-ifneq ($(MQTT)$(TEST),10)
-$(error JUNCTION_TEST=1 requires MQTT=1 and TEST=0)
-endif
-JUNCTION_SUFFIX := _junction_test
+# The MQTT client is publish-only in every build: nothing can command the
+# robot over the network. The old dashboard-driven junction test is gone.
+ifneq ($(filter-out 0,$(JUNCTION_TEST)),)
+$(error JUNCTION_TEST was removed: the robot accepts no remote commands; use IR_JUNCTION or a barcode)
 endif
 
 # One turn at the first IR junction, then stop. No barcode or MQTT input.
@@ -132,8 +126,8 @@ else
 $(error Unknown IR_JUNCTION '$(IR_JUNCTION)'; use none, left, right, or around)
 endif
 ifneq ($(IR_JUNCTION_ACTION),0)
-ifneq ($(TEST)$(JUNCTION_TEST),00)
-$(error IR_JUNCTION requires TEST=0 and JUNCTION_TEST=0)
+ifneq ($(TEST),0)
+$(error IR_JUNCTION requires TEST=0)
 endif
 IR_JUNCTION_SUFFIX := _ir_$(IR_JUNCTION)
 endif
@@ -163,7 +157,7 @@ endif
 # a live hazard: an SMP=1 build was once flashed in place of an SMP=0 one and
 # only the banner in the log revealed it.
 #
-EXE_FILE := mtk3pico_smp$(SMP)_$(CONSOLE)$(WIFI_SUFFIX)$(NET_SUFFIX)$(MQTT_SUFFIX)$(CRASH_SUFFIX)$(TEST_SUFFIX)$(JUNCTION_SUFFIX)$(IR_JUNCTION_SUFFIX)
+EXE_FILE := mtk3pico_smp$(SMP)_$(CONSOLE)$(WIFI_SUFFIX)$(NET_SUFFIX)$(MQTT_SUFFIX)$(CRASH_SUFFIX)$(TEST_SUFFIX)$(IR_JUNCTION_SUFFIX)
 
 GCC := arm-none-eabi-gcc
 AS := arm-none-eabi-gcc
@@ -269,7 +263,7 @@ ifeq ($(SMP),1)
 CFLAGS  += -DCNF_SMP=1
 ASFLAGS += -DCNF_SMP=1
 endif
-CFLAGS  += -DAPP_TEST=$(TEST) -DAPP_JUNCTION_TEST=$(JUNCTION_TEST) -DAPP_IR_JUNCTION=$(IR_JUNCTION_ACTION)
+CFLAGS  += -DAPP_TEST=$(TEST) -DAPP_IR_JUNCTION=$(IR_JUNCTION_ACTION)
 CFLAGS  += -DTM_CONSOLE_UART=$(CRASH_REPORT) -DTM_SERIAL_OUTPUT=$(SERIAL_OUTPUT)
 ifeq ($(CRASH_REPORT),0)
 CFLAGS  += -DBOARD_UART0_FREE=1
@@ -301,7 +295,7 @@ endif
 # before any recipe executes.
 ################################################################################
 
-PROFILE_ID := smp$(SMP)-$(CONSOLE)-wifi$(WIFI)-net$(NET)-mqtt$(MQTT)-crash$(CRASH_REPORT)-test$(TEST)-serial$(SERIAL_OUTPUT)-junction$(JUNCTION_TEST)-ir$(IR_JUNCTION)
+PROFILE_ID := smp$(SMP)-$(CONSOLE)-wifi$(WIFI)-net$(NET)-mqtt$(MQTT)-crash$(CRASH_REPORT)-test$(TEST)-serial$(SERIAL_OUTPUT)-ir$(IR_JUNCTION)
 PROFILE_FILE := .build_profile
 
 ifneq ($(strip $(shell cat $(PROFILE_FILE) 2>/dev/null)),$(PROFILE_ID))

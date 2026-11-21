@@ -25,7 +25,7 @@ The stop/recovery descriptions below apply with that switch enabled.
 
 | Requirement | Status in this firmware |
 |---|---|
-| FR1 autonomous, no remote navigation | Normal firmware is publish-only. The separately named `JUNCTION_TEST=1` track-test firmware is an explicit exception, not a competition build. |
+| FR1 autonomous, no remote navigation | ✅ The robot only publishes telemetry and subscribes to nothing. Barcodes are decoded on the robot; the dashboard is display-only. |
 | FR2 line following | ✅ ADC targets 2 ms (GP26/27 steering, GP28 barcode), motor/P-steering control at 10 ms. Slow profile: 12% cruise, 24–26% sharp outer. **Speed is duty %, not cm/s** (no encoders). |
 | FR3/FR4 barcode + turns | GP28 decodes single-character Code 39 route markers. A mapped scan is used once at the next marked junction. See [setup and testing](#barcode-junction-instructions). |
 | FR5/FR6 hump detect/height | ⚠️ IMU-only front-ball rise/return: no motor commands/status, encoder, speed or distance inputs. Preset rest=1.90°, 10 mm=9.60°, 23 mm=16.34° with continuous calibrated interpolation. IMU debug off; one Serial `RAMP: detected; max height=...` result on each valid return to level. Short acceleration outliers yield flagged estimates; hard faults recover after 1 s healthy/level even while driving. Confirm heights after flashing. See [calibration](../app_program/subsystem4/README.md). |
@@ -263,14 +263,16 @@ preview the same file. Before flashing the resulting
 pin profile in `app_program/subsystem5/s5_config.h`: `S5_BENCH=1` uses GP0/GP1,
 whereas the team robot's GP6/GP7 wiring requires `S5_BENCH=0` and a rebuild.
 Route execution does not need Wi-Fi or MQTT. See the
-[dashboard test card](../tools/dashboard/README.md#test-a-barcode-instruction).
+[dashboard test card](../tools/dashboard/README.md#barcode-instruction-cards).
 
-GP28 must read a complete **forward** single-character frame (e.g. `*L*`,
-without a checksum) and its white margins. Wheel distance is used instead of
-wall time so short pauses don't stretch bars. Keep GP28 calibrated and its
-barcode below the sensor at the right height. Confirmed scans also log
-`BARCODE: Code39 X` on USB serial. Diagnostic guesses from the raw ADC stream
-do not trigger instructions.
+GP28 must read a complete single-character frame (e.g. `*L*`, without a
+checksum), in either direction, with a white margin of at least 3 narrow widths
+before and after. The on-robot decoder (`app_program/subsystem3/barcode_decode.h`)
+uses wheel distance instead of wall time so short pauses don't stretch bars.
+Keep GP28 calibrated and its barcode below the sensor at the right height.
+Confirmed scans also log `BARCODE: *L* read forward, ...` on USB serial and are
+published on `robot/IS01/barcode/decoder` for the dashboard to display. Nothing
+on the dashboard can trigger or change an instruction.
 
 The first mapped scan waits for the next new junction (both GP26 and GP27 on
 black); a single-sensor edge is not a junction. A scan completed on the
@@ -289,11 +291,6 @@ and the ultrasonic stop checks. An obstacle or fault cancels a pending route;
 if it interrupts entry or a turn, the route aborts and does not resume. A route
 abort holds the robot stopped; inspect it before resetting. For host tests,
 run `bash tools/test_robot.sh`.
-
-For manual junction tests without a printed code, see the
-[dashboard test setup](../tools/dashboard/README.md#set-the-next-junction-manually).
-It requires the separate test build and authenticated broker. A manual choice
-uses the same junction detector and motion/obstacle safety checks as a barcode.
 
 ## Tests
 

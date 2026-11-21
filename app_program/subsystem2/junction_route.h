@@ -224,41 +224,12 @@ static inline bool junction_wiggle_step(RobotControl *c, const RobotLine *line,
     return true;
 }
 
-#if ROBOT_MANUAL_JUNCTION_AVAILABLE
-/* Called even on a stopped tick: expire pending tests and report a rejection
- * unless the normal drive policy later admits this fresh, one-time request. */
-static inline const JunctionRequest *junction_route_manual_input(RobotRoute *r,
-                                                                 const RobotSnapshot *s,
-                                                                 uint32_t now)
-{
-    if (r->status.stage == ROUTE_WAIT && !r->status.character &&
-        (r->manual_session != s->manual_session ||
-         now - r->manual_since >= ROBOT_MANUAL_ROUTE_MAX_MS)) {
-        r->status = (RobotRouteStatus){0};
-    }
-    if (r->manual_session != s->manual_session) {
-        r->manual_session = s->manual_session;
-        r->manual_id = 0;
-        r->manual_result = MANUAL_NO_RESULT;
-    }
-    const JunctionRequest *req = &s->manual_request;
-    if (!req->id || !s->manual_session || req->session != s->manual_session ||
-        req->action > ROUTE_FORWARD || now - req->stamp > JUNCTION_MANUAL_FRESH_MS ||
-        (r->manual_id && now - r->manual_stamp <= JUNCTION_MANUAL_FRESH_MS &&
-         (int32_t)(req->stamp - r->manual_stamp) <= 0)) return 0;
-    r->manual_id = req->id;
-    r->manual_stamp = req->stamp;
-    r->manual_result = MANUAL_REJECTED;
-    return req;
-}
-#endif
-
 /* Called only after the follower's drive, line, range and stop gates. Returns
  * true when the manoeuvre owns the decision; false leaves ordinary following.
  * Both-black is the existing junction marker; a single-sensor edge isn't one. */
 static inline bool junction_route_step(RobotControl *c, const RobotLine *line,
-                                      const RobotWheels *w, const JunctionRequest *manual,
-                                      uint32_t now, bool new_junction, RobotDecision *out)
+                                      const RobotWheels *w, uint32_t now, bool new_junction,
+                                      RobotDecision *out)
 {
     RobotRoute *r = &c->route;
     if (!w || !w->valid || (line->state != ROBOT_LINE_FOUND &&
@@ -283,26 +254,6 @@ static inline bool junction_route_step(RobotControl *c, const RobotLine *line,
             return true;
         }
     }
-#endif
-#if ROBOT_MANUAL_JUNCTION_AVAILABLE
-    if (manual && w && w->valid && line->state == ROBOT_LINE_FOUND && !c->crossing_pending &&
-        !junction_route_active(r)) {
-        /* Explicit operator choice replaces anything still queued, but never
-         * changes the route during entry/turn. A same-tick barcode loses. */
-        r->resync = false;
-        r->seen_seq = line->barcode_seq;
-        r->manual_since = now;
-        if (manual->action) {
-            r->status = (RobotRouteStatus){0, manual->action, ROUTE_WAIT};
-            r->manual_result = MANUAL_QUEUED;
-        } else {
-            if (r->status.stage == ROUTE_WAIT) r->status = (RobotRouteStatus){0};
-            r->manual_result = MANUAL_CLEARED;
-        }
-        return false;
-    }
-#else
-    (void)manual;
 #endif
 #if ROBOT_BARCODE_ROUTE_AVAILABLE
     if (r->resync) {

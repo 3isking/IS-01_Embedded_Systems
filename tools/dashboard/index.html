@@ -80,7 +80,7 @@ main { padding: 16px; display: grid; gap: 12px; max-width: 1400px; margin: 0 aut
 .tools h2 { margin: 0; flex: 1; }
 input, button, select { font: inherit; color: var(--ink); background: var(--surface);
                 border: 1px solid var(--line); border-radius: 4px; padding: 2px 8px; }
-#routeTest .tools, #manualJunction .tools { flex-wrap: wrap; margin: 12px 0 0; }
+#routeTest .tools { flex-wrap: wrap; margin: 12px 0 0; }
 #routeCard { display: block; max-width: 100%; height: auto; margin: 8px 0 4px; }
 #routePrint[hidden] { display: none; }
 @media print {
@@ -139,19 +139,6 @@ input, button, select { font: inherit; color: var(--ink); background: var(--surf
       <div class="sub" id="lost"></div><div class="sub" id="barcode"></div></div>
   </section>
 
-  <section class="card" id="manualJunction">
-    <h2>Set next junction · track test</h2>
-    <div id="manualReady" class="sub">Checking whether manual testing is enabled…</div>
-    <div class="tools" aria-label="Set the next junction instruction">
-      <button data-junction="LEFT" disabled>&larr; Left</button>
-      <button data-junction="RIGHT" disabled>Right &rarr;</button>
-      <button data-junction="AROUND" disabled>U-turn</button>
-      <button data-junction="FORWARD" disabled>&uarr; Forward</button>
-      <button data-junction="CLEAR" disabled>Clear queue</button>
-    </div>
-    <div id="manualResult" class="sub" role="status"></div>
-  </section>
-
   <section class="card" id="routeTest">
     <h2>Barcode junction instructions</h2>
     <div id="routeLive" class="sub">Waiting for the Pico's route status.</div>
@@ -171,38 +158,40 @@ input, button, select { font: inherit; color: var(--ink); background: var(--surf
   </section>
 
   <section class="card">
-    <h2>Barcode · raw timings → dashboard guesses (A–Z, either direction)</h2>
-    <div class="big" id="bcFrame">No framed letter yet</div>
-    <div class="sub" id="bcNotice">Waiting for raw timing telemetry.</div>
-    <div class="sub" id="bcMeta"></div>
-    <svg id="bcRuns" viewBox="0 0 1000 48" role="img" aria-label="Completed black and white run durations"
-         style="width:100%;height:48px;background:#fff;border:1px solid var(--line);margin-top:8px"></svg>
-    <div class="sub">Last 64 completed runs, width proportional to time. Hover for microseconds.</div>
-    <div class="sub" id="bcCandidates">Latest nine-run window: waiting.</div>
-    <details><summary>Raw ring (B/W: microseconds, oldest first)</summary>
-      <pre id="bcRaw" style="white-space:pre-wrap;max-height:180px;overflow:auto"></pre>
+    <h2>Barcode · decoded on the robot</h2>
+    <div class="big" id="dcFrame">No barcode read yet</div>
+    <div class="sub" id="dcFrames"></div>
+    <div class="sub" id="dcNotice">Waiting for the robot's decoder (robot/IS01/barcode/decoder).</div>
+    <div class="sub" id="dcMeta"></div>
+    <div class="sub">The Pico decodes GP28 on its own and acts on what it reads; this page only shows it.
+      Error is the fit's RMS error as a share of the narrow width (the robot rejects edge fits above 35%, peak fits above 50%).</div>
+    <details><summary>Robot's newest bars (width, peak darkness)</summary>
+      <pre id="dcBars" style="white-space:pre-wrap;max-height:180px;overflow:auto"></pre>
     </details>
   </section>
 
   <section class="card">
-    <h2>Barcode · raw GP28 ADC → dashboard bar detection (A–Z, either direction)</h2>
-    <div class="big" id="adFrame">No framed letter yet</div>
+    <h2>Barcode · raw GP28 ADC trace</h2>
     <div class="sub" id="adNotice">Waiting for raw ADC telemetry (robot/IS01/barcode/adc).</div>
     <div class="sub" id="adMeta"></div>
     <svg id="adTrace" viewBox="0 0 1000 140" preserveAspectRatio="none" role="img"
-         aria-label="GP28 darkness over time with the bars found"
+         aria-label="GP28 darkness over time with the robot's bars"
          style="width:100%;height:140px;border:1px solid var(--line);margin-top:8px"></svg>
-    <div class="sub">Darkness over the last ~16 s: bottom line white, top line full black (calibrated black
-      while no bars are in view). Shaded: bars found
-      (a peak of any height, measured between its edges: halfway up to its own peak). Dashed: the firmware's 0.55 / 0.50 thresholds;
-      peaks below the upper one are the bars the threshold timings miss.</div>
-    <svg id="adRuns" viewBox="0 0 1000 48" role="img" aria-label="Bar and space durations from the ADC trace"
+    <div class="sub">Darkness over the last ~16 s on the robot's calibration: bottom line white, top line black.
+      Shaded: the bars the robot's decoder found, placed on the trace by wheel position (hover for width and peak).
+      Dashed: the fixed 0.55 / 0.50 thresholds behind the raw timings below.</div>
+  </section>
+
+  <section class="card">
+    <h2>Barcode · raw threshold timings</h2>
+    <div class="sub" id="bcNotice">Waiting for raw timing telemetry (robot/IS01/barcode/raw).</div>
+    <div class="sub" id="bcMeta"></div>
+    <svg id="bcRuns" viewBox="0 0 1000 48" role="img" aria-label="Completed black and white run durations"
          style="width:100%;height:48px;background:#fff;border:1px solid var(--line);margin-top:8px"></svg>
-    <div class="sub">Bars and spaces found, width proportional to distance travelled (wheel encoders; time
-      without them). The robot pauses mid-bar at low duty, which stretches time but not distance. Hover for sizes.</div>
-    <div class="sub" id="adCandidates">Latest nine-run window: waiting.</div>
-    <details><summary>Detected runs (B/W, oldest first)</summary>
-      <pre id="adRaw" style="white-space:pre-wrap;max-height:180px;overflow:auto"></pre>
+    <div class="sub">Last 64 runs from the firmware's fixed thresholds, width proportional to time. Hover for
+      microseconds. For comparison only: the robot's decoder works on the ADC samples, not these.</div>
+    <details><summary>Raw ring (B/W: microseconds, oldest first)</summary>
+      <pre id="bcRaw" style="white-space:pre-wrap;max-height:180px;overflow:auto"></pre>
     </details>
   </section>
 
@@ -351,7 +340,6 @@ function render() {
     `Robot scan: ${last ? routeLabel(String.fromCharCode(last)) : "none"} · ` +
     (action ? `${s.ctl.ir_test ? "IR test" : char ? routeLabel(String.fromCharCode(char)) : "Junction"} → ${ROUTE_ACTION[ROUTE_CODE[action]]} · ` : "") +
     (ROUTE_STAGE[stage] || "Unknown state");
-  updateManualTest();
   verdict();
   for (const c of charts) c.draw();
 }
@@ -414,10 +402,8 @@ function onEvent(e, stamp) {
   addRow($("events"), text, level, stamp);
 }
 
-/* The Python dashboard's timing/ADC fits are diagnostics, not route inputs. */
+/* Display only: barcodes are decoded on the robot, and nothing here sends to it. */
 const NS = "http://www.w3.org/2000/svg";
-const describe = c => `${c.char} ${c.direction} (RMS error ${(c.error * 100).toFixed(1)}% of narrow)`;
-const guesses = {};
 function svgEl(name, attrs, tip) {
   const el = document.createElementNS(NS, name);
   for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
@@ -473,106 +459,64 @@ async function setupRouteTest() {
 }
 setupRouteTest();
 
-const manualButtons = Array.from(document.querySelectorAll("[data-junction]"));
-let manualKey = null, manualBroker = false, manualSending = false, manualPending = null;
-
-function updateManualTest() {
-  const fresh = lastRx && Date.now() - lastRx < 800;
-  const [session, reply, result] = Array.isArray(status?.manual) ? status.manual : [];
-  if (manualPending) {
-    if (fresh && session === manualPending.session && reply === manualPending.id) {
-      $("manualResult").textContent = result === 1 ? `Pico queued ${ROUTE_ACTION[manualPending.action]} for the next junction.` :
-        result === 2 ? "Pico cleared the pending instruction." : "Pico rejected the request; wait for a clear section of line.";
-      manualPending = null;
-    } else if (Date.now() > manualPending.deadline) {
-      $("manualResult").textContent = "No confirmation from the Pico. Check its route status before retrying.";
-      manualPending = null;
-    }
-  }
-  const ready = fresh && session && status.mode === 2 && !status.stop && status.line?.st === 1 &&
-    status.range?.st === 1 && status.odo?.valid;
-  if (manualKey) $("manualReady").textContent = !manualBroker ? "Waiting for the MQTT broker." :
-    !fresh ? "Waiting for fresh Pico telemetry." : !session ? "Pico junction test is not enabled or subscribed." :
-    !ready ? "Wait until the robot is following a clear section of line." :
-    "Sets one instruction. The Pico turns only when it reaches the next junction.";
-  for (const button of manualButtons)
-    button.disabled = !manualKey || !manualBroker || !ready || manualSending || !!manualPending;
-}
-
-async function setupManualTest() {
-  try {
-    const response = await fetch("/junction-test", {cache: "no-store"});
-    if (!response.ok) throw new Error("unavailable");
-    const config = await response.json();
-    if (!config.enabled) {
-      $("manualReady").textContent = "Manual control is off. Start the dashboard with --junction-test to use these buttons.";
-      return;
-    }
-    manualKey = config.key;
-    for (const button of manualButtons) button.onclick = async () => {
-      const action = button.dataset.junction;
-      manualSending = true;
-      $("manualResult").textContent = "Sending request…";
-      updateManualTest();
-      try {
-        const response = await fetch("/junction-test", {method: "POST", headers: {
-          "Content-Type": "application/json", "X-Junction-Key": manualKey}, body: JSON.stringify({action})});
-        const receipt = await response.json();
-        if (!response.ok) throw new Error(receipt.error || `HTTP ${response.status}`);
-        manualPending = {...receipt, action, deadline: Date.now() + 3000};
-        $("manualResult").textContent = "Waiting for the Pico to confirm…";
-      } catch (error) {
-        $("manualResult").textContent = error.message;
-      } finally {
-        manualSending = false;
-        updateManualTest();
-      }
-    };
-    updateManualTest();
-  } catch {
-    $("manualReady").textContent = "Manual controls unavailable. Restart the updated dashboard on localhost.";
-  }
-}
-setupManualTest();
-
-const runText = (v, unit) => unit === "um" ? `${(v / 1000).toFixed(2)} mm` : `${v} us`;
-function drawRuns(svg, runs, unit = "us") {
+function drawRuns(svg, runs) {
   svg.replaceChildren();
   const recent = runs.slice(-64), total = recent.reduce((n, r) => n + r[1], 0);
   let x = 0;
-  for (const [black, v] of recent) {
-    const width = v / total * 1000;
+  for (const [black, us] of recent) {
+    const width = us / total * 1000;
     svg.append(svgEl("rect", { x, y: 0, width, height: 48, fill: black ? "#111" : "#fff" },
-      `${black ? "BLACK" : "WHITE"}: ${runText(v, unit)}`));
+      `${black ? "BLACK" : "WHITE"}: ${us} us`));
     x += width;
   }
 }
-function showGuess(source, framed) {
-  if (framed.length) guesses[source] = framed[0].char + " (" + framed[0].direction + ", " + source + ")";
-  else delete guesses[source];
-  const all = Object.values(guesses);
-  $("barcode").textContent = all.length ? "Dashboard barcode guess: " + all.join(" · ") : "No framed barcode guess";
-}
 function onBarcode(b) {
-  const framed = b.framed ? b.framed.candidates : [];
-  $("bcFrame").textContent = framed.length ?
-    "Last framed guess: " + framed.map(describe).join(" · ") : "No framed letter yet";
-  $("bcNotice").textContent = b.notice + " Fits are not probabilities; no robot action is taken.";
+  $("bcNotice").textContent = b.notice;
   $("bcMeta").textContent = `Stream ${b.stream ?? "–"} · ${b.runs.length}/384 retained runs · next sequence ${b.next ?? "–"} · firmware runs discarded ${b.dropped ?? 0}`;
-  $("bcCandidates").textContent = "Latest nine-run window: " + (b.candidates.length ?
-    b.candidates.map(describe).join(" · ") : "no plausible A–Z fit (or not enough runs).");
   drawRuns($("bcRuns"), b.runs);
   $("bcRaw").textContent = b.runs.map(([black, us]) => `${black ? "B" : "W"}:${us}`).join("  ");
-  showGuess("thresholds", framed);
 }
+
+let decoder = null, lastFrameRx = null;
+const ago = rx => {
+  const s = Math.max(0, Date.now() / 1000 - rx);
+  return s < 60 ? Math.round(s) + " s ago" : clock(s * 1000) + " ago";
+};
+function renderDecoder() {
+  if (!decoder) return;
+  const [last, ...older] = decoder.frames;
+  $("dcFrame").textContent = last ? `${last.char} · read ${last.direction}` : "No barcode read yet";
+  $("dcFrames").textContent = !last ? "" :
+    `${last.fit === "edges" ? "Edge" : "Peak"} fit, error ${(last.error * 100).toFixed(1)}% of narrow · ` +
+    `narrow ${last.narrow_mm} mm, wide ${last.wide_mm} mm, card ${last.length_mm} mm · ${ago(last.rx)}` +
+    (older.length ? "  |  Earlier: " + older.map(f => `${f.char} (${f.direction}, ${ago(f.rx)})`).join(" · ") : "");
+  $("barcode").textContent = last ? `Robot read barcode ${last.char} (${last.direction}) ${ago(last.rx)}`
+                                  : "No barcode read by the robot yet";
+}
+function onDecoder(d, live, stamp) {
+  decoder = d;
+  const last = d.frames[0];
+  if (last && last.rx !== lastFrameRx) {
+    if (live) addRow($("events"), `Robot read barcode ${last.char} (${last.direction}, ${last.fit} fit, ` +
+      `error ${(last.error * 100).toFixed(1)}% of narrow)`, "", stamp);
+    lastFrameRx = last.rx;
+  }
+  $("dcNotice").textContent = d.notice;
+  $("dcMeta").textContent = `Stream ${d.stream ?? "–"} · bar threshold (swing) ${d.swing ?? "–"}/1000 · ` +
+    `bars the robot could not send ${d.lost ?? 0}`;
+  $("dcBars").textContent = d.bars.length ? d.bars.slice().reverse().map(([um, peak, seq]) =>
+    `#${seq}  ${(um / 1000).toFixed(2)} mm  peak ${Math.round(peak / 10)}% of black`).join("\n") : "None yet.";
+  renderDecoder();
+}
+
 function drawTrace(a) {
   const svg = $("adTrace"), W = 1000, H = 140, span = a.span_ms || 1;
   const x = t => t / span * W, y = v => 6 + (H - 12) * (1.15 - Math.min(Math.max(v, -0.1), 1.15)) / 1.25;
   svg.replaceChildren();
-  for (const [start, end, peak] of a.bars)
+  for (const [start, end, peak, seq, um] of a.bars)
     svg.append(svgEl("rect", { x: x(start), y: y(1), width: Math.max(x(end) - x(start), 1), height: y(0) - y(1),
       fill: "var(--series)", "fill-opacity": 0.18 },
-      `bar ${Math.round(end - start)} ms (edge to edge), peak ${Math.round(peak * 100)}% of black`));
+      `robot bar #${seq}: ${(um / 1000).toFixed(2)} mm, peak ${Math.round(peak / 10)}% of black`));
   for (const v of [0, 1])
     svg.append(svgEl("line", { x1: 0, x2: W, y1: y(v), y2: y(v), stroke: "var(--line)",
       "vector-effect": "non-scaling-stroke" }));
@@ -583,27 +527,14 @@ function drawTrace(a) {
     svg.append(svgEl("path", { d: a.plot.map(([t, v], i) => (i ? "L" : "M") + x(t).toFixed(1) + " " + y(v).toFixed(1)).join(""),
       fill: "none", stroke: "var(--ink)", "stroke-width": 1.5, "vector-effect": "non-scaling-stroke" }));
 }
-const AXIS = { distance: "measured on distance (wheel encoders)", time: "measured on time" };
 function onAdc(a) {
-  const framed = a.framed ? a.framed.candidates : [], axes = a.framed_axes || {};
-  const lines = ["distance", "time"].filter(k => axes[k]).map(k => {
-    const f = axes[k];
-    return f.candidates.map(describe).join(" · ") + `, ${AXIS[k]} · ${f.ago_s} s ago` +
-      (f.before_gap ? " (before a capture gap or reboot)" : "");
-  });
-  $("adFrame").textContent = lines.length ? "Last framed guess: " + lines.join("  |  ") : "No framed letter yet";
-  $("adNotice").textContent = a.notice + " Fits are not probabilities; no robot action is taken.";
+  $("adNotice").textContent = a.notice + (a.samples && !a.calibrated ?
+    " No usable GP28 calibration: scaled to the trace itself." : "");
   $("adMeta").textContent = `Stream ${a.stream ?? "–"} · ${a.samples} samples over ${(a.span_ms / 1000).toFixed(1)} s` +
-    (a.rate_hz ? ` (${a.rate_hz} Hz)` : "") + ` · ${a.bars.length} bars found · samples lost on the robot ${a.dropped ?? 0}` +
-    (a.axis === "distance" ? ` · decoding on distance too (robot moved ${a.moved_mm} mm)`
-                           : " · decoding on time only (no encoder positions)");
-  $("adCandidates").textContent = `Latest nine-run window (${a.axis}): ` + (a.candidates.length ?
-    a.candidates.map(describe).join(" · ") : "no plausible A–Z fit (or not enough bars).");
+    (a.rate_hz ? ` (${a.rate_hz} Hz)` : "") + ` · samples lost on the robot ${a.dropped ?? 0} · ` +
+    (a.positions ? `robot moved ${a.moved_mm} mm · ${a.bars.length} robot bars in view`
+                 : "no wheel positions, so the robot's bars cannot be placed");
   drawTrace(a);
-  drawRuns($("adRuns"), a.runs, a.unit);
-  $("adRaw").textContent = (a.unit === "um" ? "Distance in µm of travel. " : "Time in µs. ") +
-    a.runs.map(([black, v]) => `${black ? "B" : "W"}:${v}`).join("  ");
-  showGuess("ADC", framed);
 }
 
 /* ---- charts: one measure each, own axis, crosshair + tooltip ---- */
@@ -677,8 +608,6 @@ function connect() {
   es.onmessage = ev => {
     const m = JSON.parse(ev.data);
     if (m.type === "broker") {
-      manualBroker = m.state === "connected";
-      updateManualTest();
       pill("broker", m.state === "connected" ? "good" : m.state === "down" ? "critical" : "",
         "Broker: " + m.state + (m.detail ? " (" + m.detail + ")" : ""));
       return;
@@ -690,16 +619,10 @@ function connect() {
       else if (m.topic.endsWith("/log")) onLog(m.payload, stamp);
       else if (m.topic.endsWith("/barcode/raw") && m.barcode) onBarcode(m.barcode);
       else if (m.topic.endsWith("/barcode/adc") && m.adc) onAdc(m.adc);
-      else if (m.topic.endsWith("/barcode")) {
-        $("barcode").innerHTML = "Last barcode <b></b>";
-        $("barcode").lastElementChild.textContent = m.payload;
-        addRow($("events"), "Barcode: " + m.payload, "", stamp);
-      }
+      else if (m.topic.endsWith("/barcode/decoder") && m.decoder) onDecoder(m.decoder, !m.replay, stamp);
     } catch (error) { console.warn("bad packet on", m.topic, error); }
   };
   es.onerror = () => {
-    manualBroker = false;
-    updateManualTest();
     pill("broker", "critical", "Dashboard server not reachable (is dashboard.py running?)");
   };
 }
@@ -712,7 +635,7 @@ setInterval(() => {
   else pill("link", "good", "Robot: live");
   $("rate").textContent = lastRx ? (rxTimes.length / 5).toFixed(1) + " status packets/s" : "";
   if (status) { verdict(); for (const c of charts) c.draw(); }
-  updateManualTest();
+  renderDecoder();
 }, 500);
 $("clearEvents").onclick = () => { $("events").innerHTML = ""; };
 $("pause").onclick = () => { paused = !paused; $("pause").textContent = paused ? "Resume" : "Pause"; };

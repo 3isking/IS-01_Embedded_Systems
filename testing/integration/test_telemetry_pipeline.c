@@ -46,7 +46,7 @@ int main(void)
     assert(telem_net_barcode(packet, sizeof(packet)) == 0);
     assert(telem_net_status_json(packet, sizeof(packet)) > 0);
     assert(strstr(packet, "\"t\":200"));
-    assert(strstr(packet, "\"route\":[76,76,1,1]"));
+    assert(strstr(packet, "\"route\":[76,76,1,1]}") && !strstr(packet, "manual"));
     assert(strstr(packet, ROBOT_ENCODER_FEEDBACK_ENABLE ?
                   "\"encoder_fb\":1" : "\"encoder_fb\":0"));
     assert(telem_net_event_json(packet, sizeof(packet)) > 0);
@@ -183,6 +183,54 @@ int main(void)
                strstr(packet, "\"raw\":\"abc\",\"dt\":\"00\",\"dp\":\"00\"}"));
     }
     assert(telem_net_barcode_adc(packet, sizeof(packet)) == 0);
+
+    /* The robot's decoder results: every field at its widest, formatted by
+     * the low-priority task only, consumed as one ready packet. */
+    BarcodeDecodeBatch decode = {.stream = UINT32_MAX, .first = UINT32_MAX, .lost = UINT32_MAX,
+        .frame_seq = UINT32_MAX, .swing = INT16_MIN, .count = BARCODE_REPORT_BARS, .has_frame = 1,
+        .frame = {INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN, UINT16_MAX, 'R', -1, BARCODE_FIT_PEAKS}};
+    for (unsigned i = 0; i < BARCODE_REPORT_BARS; ++i)
+        decode.bars[i] = (BarcodeBarReport){INT32_MIN, INT32_MIN, INT16_MIN};
+    assert(telem_barcode_decode(&decode));
+    assert(telem_net_barcode_decode(packet, sizeof(packet)) == 0); /* formatting later */
+    formatted = formatting_calls;
+    clock_ms += 200;
+    telem_net_prepare();
+    assert(formatting_calls > formatted);
+    formatted = formatting_calls;
+    assert(telem_net_barcode_decode(packet, 1) == 0);
+    int decode_len = telem_net_barcode_decode(packet, sizeof(packet));
+    assert(formatting_calls == formatted); /* the network owner only copies */
+    assert(decode_len > 0 && decode_len < TELEM_BARCODE_DECODE_JSON_MAX && packet[decode_len] == 0);
+    assert(strstr(packet, "{\"v\":1,\"stream\":4294967295,\"seq\":4294967295,\"lost\":4294967295,"
+                          "\"swing\":-32768,\"bars\":[[-2147483648,-2147483648,-32768],"));
+    assert(strstr(packet, "\"frame\":{\"seq\":4294967295,\"char\":\"R\",\"dir\":-1,\"fit\":\"peaks\","
+                          "\"err\":65535,\"narrow16\":-2147483648,"));
+    assert(strcmp(packet + decode_len - 2, "}}") == 0);
+    assert(decode_len == 85 + 33 * BARCODE_REPORT_BARS - 1 + 1 + 155 + 1); /* the bound in telemetry.c */
+    printf("Decoder JSON at maximum widths: %d of %d bytes\n", decode_len, TELEM_BARCODE_DECODE_JSON_MAX);
+    /* Bars only, and a frame only; nothing to send is refused. */
+    decode = (BarcodeDecodeBatch){.first = 7, .count = 1, .bars = {{100, 140, 512}}};
+    assert(telem_barcode_decode(&decode));
+    decode = (BarcodeDecodeBatch){.first = 8, .has_frame = 1, .frame_seq = 1,
+        .frame = {10, 900, 600, 1500, 120, 'L', 1, BARCODE_FIT_EDGES}};
+    assert(telem_barcode_decode(&decode));
+    decode = (BarcodeDecodeBatch){0};
+    assert(!telem_barcode_decode(&decode));
+    clock_ms += 200;
+    telem_net_prepare();
+    assert(telem_net_barcode_decode(packet, sizeof(packet)) > 0);
+    assert(strstr(packet, "\"seq\":7,") && strstr(packet, "\"bars\":[[100,140,512]]}") &&
+           !strstr(packet, "frame"));
+    assert(telem_net_barcode_decode(packet, sizeof(packet)) > 0);
+    assert(strstr(packet, "\"bars\":[],\"frame\":{\"seq\":1,\"char\":\"L\",\"dir\":1,\"fit\":\"edges\","
+                          "\"err\":120,\"narrow16\":600,\"wide16\":1500,\"start\":10,\"end\":900}}"));
+    assert(telem_net_barcode_decode(packet, sizeof(packet)) == 0);
+    /* A stalled formatter: the queue fills, then refuses without waiting. */
+    decode = (BarcodeDecodeBatch){.count = 1};
+    unsigned accepted = 0;
+    while (telem_barcode_decode(&decode)) ++accepted;
+    assert(accepted == 16);
 
     /* Disconnect does no formatting; failed state publication is retried. */
     telem_net_connected(0);

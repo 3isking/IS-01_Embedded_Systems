@@ -103,6 +103,7 @@ typedef struct {
 LOCAL ID mbf_telem, mbf_barcode, mbf_barcode_debug, mbf_ramp;
 LOCAL ID mbf_status_packet, mbf_event_packet, mbf_barcode_packet;
 LOCAL ID mbf_barcode_adc, mbf_barcode_adc_packet;
+LOCAL ID mbf_barcode_decode, mbf_barcode_decode_packet;
 LOCAL volatile int network_connected;
 /* Network owner writes; status task only reads. */
 LOCAL volatile UW publish_errors;
@@ -162,7 +163,18 @@ EXPORT ER telemetry_init(void)
     cmbf.maxmsz = TELEM_BARCODE_ADC_JSON_MAX;
     cmbf.bufsz = 2u * TELEM_BARCODE_ADC_PER_TICK * (TELEM_BARCODE_ADC_JSON_MAX + 4u);
     mbf_barcode_adc_packet = tk_cre_mbf(&cmbf);
-    return mbf_barcode_adc_packet < E_OK ? mbf_barcode_adc_packet : E_OK;
+    if (mbf_barcode_adc_packet < E_OK) return mbf_barcode_adc_packet;
+    /* Decoder results: a few batches a second while crossing bars; 16 cover
+     * a WiFi stall of several seconds. Frames are never dropped by the line
+     * task (it retries), only delayed. */
+    cmbf.maxmsz = sizeof(BarcodeDecodeBatch);
+    cmbf.bufsz = 16u * ((sizeof(BarcodeDecodeBatch) + 3u) / 4u * 4u + 4u);
+    mbf_barcode_decode = tk_cre_mbf(&cmbf);
+    if (mbf_barcode_decode < E_OK) return mbf_barcode_decode;
+    cmbf.maxmsz = TELEM_BARCODE_DECODE_JSON_MAX;
+    cmbf.bufsz = 2u * TELEM_BARCODE_DECODE_PER_TICK * (TELEM_BARCODE_DECODE_JSON_MAX + 4u);
+    mbf_barcode_decode_packet = tk_cre_mbf(&cmbf);
+    return mbf_barcode_decode_packet < E_OK ? mbf_barcode_decode_packet : E_OK;
 }
 
 static void ramp_report(const T_RAMP_REPORT *report)
@@ -342,6 +354,62 @@ static void prepare_barcode_adc_json(char *buf)
     }
 }
 
+EXPORT int telem_barcode_decode(const BarcodeDecodeBatch *batch)
+{
+    if ((!batch->count && !batch->has_frame) || batch->count > BARCODE_REPORT_BARS ||
+        mbf_barcode_decode <= 0)
+        return 0;
+    return tk_snd_mbf(mbf_barcode_decode, batch, sizeof(*batch), TMO_POL) == E_OK;
+}
+
+/* The robot's own decoding, for display only: bars as [start, end, peak]
+ * (absolute wheel positions, left + right counts, same as the ADC stream's
+ * p0/dp; peak 0 white .. 1000 black), and a frame when one was read. */
+static int format_barcode_decode_json(char *buf, const BarcodeDecodeBatch *b)
+{
+    int len = tm_sprintf((UB*)buf, (const UB*)
+        "{\"v\":1,\"stream\":%u,\"seq\":%u,\"lost\":%u,\"swing\":%d,\"bars\":[",
+        (UINT)b->stream, (UINT)b->first, (UINT)b->lost, (INT)b->swing);
+    for (unsigned i = 0; i < b->count; ++i)
+        len += tm_sprintf((UB*)buf + len, (const UB*)"%s[%d,%d,%d]", i ? "," : "",
+                          (INT)b->bars[i].start, (INT)b->bars[i].end, (INT)b->bars[i].peak);
+    buf[len++] = ']';
+    if (b->has_frame) {
+        const BarcodeFrame *f = &b->frame;
+        char c = f->character >= 'A' && f->character <= 'Z' ? f->character : '?';
+        len += tm_sprintf((UB*)buf + len, (const UB*)
+            ",\"frame\":{\"seq\":%u,\"char\":\"%c\",\"dir\":%d,\"fit\":\"%s\",\"err\":%u,"
+            "\"narrow16\":%d,\"wide16\":%d,\"start\":%d,\"end\":%d}",
+            (UINT)b->frame_seq, c, (INT)(f->direction < 0 ? -1 : 1),
+            f->method == BARCODE_FIT_EDGES ? "edges" : "peaks", (UINT)f->error,
+            (INT)f->narrow16, (INT)f->wide16, (INT)f->start, (INT)f->end);
+    }
+    buf[len++] = '}';
+    return len;
+}
+
+/* Low-priority task only. A formatted batch survives packet-queue backpressure. */
+static void prepare_barcode_decode_json(char *buf)
+{
+    /* At every field's maximum width: header 85 bytes, 33 per bar with its
+     * comma, "]" 1, frame object 155, "}" 1, NUL 1 (tm_sprintf is unbounded;
+     * test_telemetry_pipeline.c formats this worst case: 505 bytes). */
+    _Static_assert(85u + 33u * BARCODE_REPORT_BARS + 1u + 155u + 1u + 1u <= TELEM_BARCODE_DECODE_JSON_MAX,
+                   "worst-case decoder JSON must fit");
+    static BarcodeDecodeBatch batch;
+    static int pending;
+    for (unsigned n = 0; n < TELEM_BARCODE_DECODE_PER_TICK; ++n) {
+        if (!pending) {
+            if (mbf_barcode_decode <= 0 ||
+                tk_rcv_mbf(mbf_barcode_decode, &batch, TMO_POL) != (INT)sizeof(batch)) break;
+            pending = 1;
+        }
+        int len = format_barcode_decode_json(buf, &batch);
+        if (tk_snd_mbf(mbf_barcode_decode_packet, buf, len, TMO_POL) != E_OK) break;
+        pending = 0;
+    }
+}
+
 EXPORT void telem_barcode_debug_drain(void)
 {
     BarcodeDebug e;
@@ -381,10 +449,6 @@ static int prepare_status_json(char *buf, int max)
     RobotSnapshot s;
     if (max < TELEM_JSON_MAX || robot_snapshot(&s) != E_OK) return 0;
     UW now = robot_now_ms();
-    UINT manual_session = 0;
-#if ROBOT_MANUAL_JUNCTION_AVAILABLE
-    manual_session = junction_manual_session();
-#endif
     /* Integers only (tm_sprintf lacks %f). Pitch is centidegrees. Measured
      * distance/speed are explicitly invalid until encoders are calibrated. */
     return tm_sprintf((UB*)buf, (const UB*)
@@ -394,7 +458,7 @@ static int prepare_status_json(char *buf, int max)
         "\"duty\":[%d,%d],\"odo\":{\"valid\":%u,\"mm\":%d,\"mm_s\":%d},"
         "\"hump\":{\"st\":%u,\"flags\":%u,\"pitch\":%d,\"h\":%u,\"peak\":%u,\"max\":%u},"
         "\"ctl\":{\"gap_max\":%u,\"miss\":%u,\"encoder_fb\":%u,\"ir_test\":%u},\"drop\":%u,"
-        "\"route\":[%u,%u,%u,%u],\"manual\":[%u,%u,%u]}",
+        "\"route\":[%u,%u,%u,%u]}",
         (UINT)sequence++, (UINT)now, (UINT)s.mode, (UINT)s.faults, (UINT)s.stop_latched,
         (UINT)s.line.state, (INT)s.line.error, (UINT)(now - s.line.timestamp_ms),
         (UINT)s.range.distance_cm, (UINT)s.range.state, (UINT)(now - s.range.timestamp_ms),
@@ -405,8 +469,7 @@ static int prepare_status_json(char *buf, int max)
         (UINT)s.motor_gap_max_ms, (UINT)s.motor_missed_deadlines,
         (UINT)ROBOT_ENCODER_FEEDBACK_ENABLE, (UINT)APP_IR_JUNCTION, (UINT)(dropped + publish_errors),
         (UINT)s.line.barcode_char, (UINT)s.motor.route.character,
-        (UINT)s.motor.route.action, (UINT)s.motor.route.stage,
-        manual_session, (UINT)s.motor.manual_id, (UINT)s.motor.manual_result);
+        (UINT)s.motor.route.action, (UINT)s.motor.route.stage);
 }
 
 LOCAL const char *const src_name[] = {"?", "motor", "ultra", "line", "barcode", "imu", "nav"};
@@ -446,6 +509,8 @@ EXPORT void telem_net_prepare(void)
     char buf[TELEM_JSON_MAX];
     _Static_assert(TELEM_BARCODE_JSON_MAX <= TELEM_JSON_MAX, "barcode scratch buffer");
     _Static_assert(TELEM_BARCODE_ADC_JSON_MAX <= TELEM_JSON_MAX, "ADC scratch buffer");
+    _Static_assert(TELEM_BARCODE_DECODE_JSON_MAX <= TELEM_JSON_MAX, "decoder scratch buffer");
+    prepare_barcode_decode_json(buf);
     prepare_barcode_json(buf);
     prepare_barcode_adc_json(buf);
     /* Discard the previous status before rebuilding; reuse one buffer to keep
@@ -485,6 +550,10 @@ EXPORT int telem_net_barcode(char *buf, int max)
 EXPORT int telem_net_barcode_adc(char *buf, int max)
 {
     return take_packet(mbf_barcode_adc_packet, buf, max, TELEM_BARCODE_ADC_JSON_MAX);
+}
+EXPORT int telem_net_barcode_decode(char *buf, int max)
+{
+    return take_packet(mbf_barcode_decode_packet, buf, max, TELEM_BARCODE_DECODE_JSON_MAX);
 }
 EXPORT void telem_net_publish_failed(void) { ++publish_errors; }
 EXPORT unsigned int telem_net_clock_us(void) { return in_w(TIMER_TIMERAWL); }

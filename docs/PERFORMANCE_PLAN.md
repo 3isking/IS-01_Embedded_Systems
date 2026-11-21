@@ -147,13 +147,14 @@ hide overload; they are not free optimizations.
 
 ### Software evidence already collected
 
-- `bash tools/test_barcode.sh` passes: four C suites plus eight timing-dashboard
-  and eleven ADC-dashboard tests. The maximum-width ADC JSON fixture is
-  445 bytes within its 512-byte buffer.
-- `bash tools/test_robot.sh` currently stops at the existing legacy
-  `testing/integration/test_code39.c:194` assertion. Later tests in that run were
-  not reached. Resolve/isolate that baseline issue before claiming full-suite
-  verification; do not silently remove its assertion.
+- `bash tools/test_barcode.sh` passes: the on-robot decoder, diagnostics and four
+  telemetry/capture C suites, plus 21 display-only dashboard tests (raw timings,
+  ADC trace, decoder view, routes). The maximum-width JSON fixtures are 445
+  (raw ADC) and 505 (decoder) bytes, each within a 512-byte buffer.
+- `bash tools/test_robot.sh` (MinGW gcc) stops at `test_usb_irq`, whose ARM
+  `wfi` instruction cannot assemble on the host. The tests after it (barcode
+  thresholds, the JSON bounds and terrain) pass when run separately. Resolve or
+  isolate that baseline issue before claiming full-suite verification.
 - `bash tools/vscode/build.sh NET=lwip MQTT=1` succeeds for the current SMP build.
   Assembly inspection confirms arithmetic helpers and current task paths,
   but supplies no cycle measurements or proof of real-time deadlines.

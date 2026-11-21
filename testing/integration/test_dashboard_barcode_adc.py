@@ -1,19 +1,18 @@
-"""Host-only tests: python3 testing/integration/test_dashboard_barcode_adc.py."""
+"""Host-only tests: python3 testing/integration/test_dashboard_barcode_adc.py.
+
+The raw GP28 ADC stream is reassembled into a trace for display, and the
+robot's own bars (in wheel positions) are placed on it. No bar finding or
+letter fitting happens on the dashboard."""
 import json
-import math
 from pathlib import Path
 import random
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "dashboard"))
-from barcode import PATTERNS, rank_runs
-from barcode_adc import (UM_PER_POS, AdcTracker, blurred_scan, narrow_peak, packets_from_levels,
-                         parse, stop_go_scan)
-from dashboard import DemoBarcode, Hub, message
-
-NARROW, WIDE = 100_000, 260_000
-WEAK = 71_000        # Gaussian spot: lone narrow bars reach only ~52% of black
+import barcode_adc
+from barcode import PATTERNS
+from barcode_adc import UM_PER_POS, AdcTracker, packets_from_levels, parse, stop_go_scan
 
 
 def frame(ch, backward=False):
@@ -21,158 +20,92 @@ def frame(ch, backward=False):
     return bits[::-1] if backward else bits
 
 
-def uneven_scan(bits, gains, sigma, quiet=1_500_000, period=4000):
-    """blurred_scan with each bar's own darkness (gain, 1 = full black)."""
-    edges, x = [], quiet
-    for i, bit in enumerate(bits):
-        width = WIDE if bit else NARROW
-        if i % 2 == 0:
-            edges.append((x, x + width))
-        x += width
-    phi = lambda z: 0.5 * (1 + math.erf(z / math.sqrt(2)))
-    return [sum(g * (phi((b - t) / sigma) - phi((a - t) / sigma)) for g, (a, b) in zip(gains, edges))
-            for t in range(0, int(x + quiet), period)]
-
-
-def scan(tracker, levels, rng, **kw):
+def feed(tracker, packets):
     result = None
-    for packet in packets_from_levels(levels, rng, **kw):
-        result = tracker.feed(packet)
+    for p in packets:
+        result = tracker.feed(p)
     return result
 
 
-def threshold_runs(levels, black_level=0.55, white_level=0.50, period=4000):
-    """What the firmware's calibrated hysteresis makes of the same samples."""
-    black, runs, edge = False, [], None
-    for k, v in enumerate(levels):
-        now = True if v >= black_level else False if v <= white_level else black
-        if now != black:
-            if edge is not None:
-                runs.append((black, (k - edge) * period))
-            edge, black = k, now
-    return runs
+class AdcTraceTests(unittest.TestCase):
+    def test_no_decoding_on_the_dashboard(self):
+        for name in ("detect", "rank_bars", "_rank", "_zigzag", "_decode", "_resample"):
+            self.assertFalse(hasattr(barcode_adc, name), name)
+        result = AdcTracker().snapshot()
+        for key in ("candidates", "framed", "framed_axes", "runs"):
+            self.assertNotIn(key, result)
 
-
-class AdcTests(unittest.TestCase):
-    def test_weak_narrow_bars_found_where_thresholds_fail(self):
-        self.assertLess(narrow_peak(NARROW, WEAK), 0.53)
-        threshold_hits = 0
-        for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
-            for backward in (False, True):
-                with self.subTest(ch=ch, backward=backward):
-                    rng = random.Random(f"{ch}{backward}")
-                    levels = blurred_scan(frame(ch, backward), NARROW, WIDE, WEAK, 1_500_000)
-                    result = scan(AdcTracker(), levels, rng, noise=0.015, jitter=3)
-                    self.assertEqual(len(result["bars"]), 15)
-                    best = result["framed"]["candidates"][0]
-                    self.assertEqual((best["char"], best["direction"]),
-                                     (ch, "backward" if backward else "forward"))
-                    noisy = [v + rng.gauss(0, 0.015) for v in levels]
-                    runs = threshold_runs(noisy)
-                    threshold_hits += any(rank_runs(runs[i:i + 29], framed=True)
-                                          for i in range(0, max(0, len(runs) - 28), 2))
-        # Noise occasionally lifts every weak peak over 0.55: rare, not reliable.
-        self.assertLessEqual(threshold_hits, 5)
-
-    def test_robot_sensor_weak_narrow_peaks_read_by_height(self):
-        # On the robot a narrow bar peaks at only ~10-40% of a wide one, so its
-        # area-based width is a hairline and width fits read nothing. Cubing
-        # the linear blur gives the same ~14% narrow peaks.
-        for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
-            for backward in (False, True):
-                with self.subTest(ch=ch, backward=backward):
-                    levels = [v ** 3 for v in
-                              blurred_scan(frame(ch, backward), NARROW, WIDE, WEAK, 1_500_000)]
-                    result = scan(AdcTracker(), levels, random.Random(f"cube{ch}{backward}"),
-                                  noise=0.015, jitter=3)
-                    peaks = [peak for _, _, peak in result["bars"]]
-                    self.assertEqual(len(peaks), 15)
-                    self.assertLess(min(peaks), 0.25)
-                    best = result["framed"]["candidates"][0]
-                    self.assertEqual((best["char"], best["direction"]),
-                                     (ch, "backward" if backward else "forward"))
-
-    def test_edges_measure_faint_bars_at_full_width(self):
-        # The robot's screenshot: a sharper spot (narrow bars peak ~0.85, as
-        # high as wide ones) and each bar's darkness anywhere from 0.3 to 1.0.
-        # Area-based widths shrank faint bars and read only ~28/52.
-        for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
-            for backward in (False, True):
-                with self.subTest(ch=ch, backward=backward):
-                    rng = random.Random(f"uneven{ch}{backward}")
-                    bits = frame(ch, backward)
-                    gains = [rng.uniform(0.3, 1.0) for _ in bits[0::2]]
-                    result = scan(AdcTracker(), uneven_scan(bits, gains, 35_000), rng,
-                                  noise=0.015, jitter=3)
-                    expected = [WIDE if bit else NARROW for bit in bits]
-                    widths = [us for _, us in result["runs"]]
-                    self.assertEqual(len(widths), 29)
-                    for got, want in zip(widths, expected):
-                        self.assertLess(abs(got - want), 0.35 * NARROW, (widths, expected))
-                    best = result["framed"]["candidates"][0]
-                    self.assertEqual((best["char"], best["direction"]),
-                                     (ch, "backward" if backward else "forward"))
-
-    def test_blank_paper_is_not_a_barcode(self):
-        for noise in (0.0, 0.01, 0.03, 0.06):
-            levels = [0.06 * math.sin(k / 37) + 0.04 * math.sin(k / 11) for k in range(4000)]
-            result = scan(AdcTracker(), levels, random.Random(7), noise=noise)
-            self.assertEqual(result["bars"], [], noise)
-            self.assertIsNone(result["framed"])
-            # Still drawn (the robot's first trace was blank: 600 samples, no
-            # plot), on the calibration's scale: low, with both thresholds.
-            self.assertGreater(len(result["plot"]), 100)
-            self.assertLess(max(v for _, v in result["plot"]), 0.5)
-            self.assertEqual(len(result["thresholds"]), 2)
-            self.assertGreater(min(result["thresholds"]), 0.4)
-
-    def test_letter_survives_gaps_and_reboots(self):
-        levels = blurred_scan(frame("E"), NARROW, WIDE, WEAK, 1_000_000)
-        packets = packets_from_levels(levels, random.Random(4), noise=0.01)
-        tracker = AdcTracker()
-        for p in packets:
-            result = tracker.feed(p)
-        self.assertEqual(result["framed"]["candidates"][0]["char"], "E")
-        self.assertFalse(result["framed"]["before_gap"])
-        # Batches dropped, then a reboot (new stream, sequence from 0).
-        later = packets_from_levels([0.0] * 200, random.Random(5), seq=99_999)
-        for p in later:
-            result = tracker.feed(dict(p, dropped=500))
-        self.assertIn("gap", tracker.feed(dict(later[0], stream=7, seq=0))["notice"])
-        result = tracker.snapshot()
-        self.assertEqual(result["samples"], len(later[0]["raw"]) // 3)
-        self.assertEqual(result["framed"]["candidates"][0]["char"], "E")
-        self.assertTrue(result["framed"]["before_gap"])
-        self.assertGreaterEqual(result["framed"]["ago_s"], 0)
-
-    def test_inverted_polarity_and_missing_calibration(self):
-        levels = blurred_scan(frame("K"), NARROW, WIDE, WEAK, 1_500_000)
-        for white, black in ((3300, 210), (210, 210)):
+    def test_trace_on_the_robot_calibration(self):
+        levels = [0.0] * 100 + [0.53] * 20 + [0.0] * 100 + [1.0] * 40 + [0.0] * 100
+        for white, black in ((210, 3300), (3300, 210)):       # either polarity
             with self.subTest(white=white, black=black):
-                # Missing calibration (w == b): the commonest level is taken as white.
-                packets = packets_from_levels(levels, random.Random(5), noise=0.01,
-                                              white=white, black=black if black != white else 3300)
+                result = feed(AdcTracker(), packets_from_levels(levels, random.Random(1),
+                                                                white=white, black=black))
+                self.assertTrue(result["calibrated"])
+                self.assertEqual(result["thresholds"], [0.55, 0.50])
+                values = [v for _, v in result["plot"]]
+                self.assertAlmostEqual(min(values), 0.0, places=2)
+                self.assertAlmostEqual(max(values), 1.0, places=2)
+                self.assertTrue(any(abs(v - 0.53) < 0.01 for v in values))  # narrow peak kept
+                self.assertEqual(result["samples"], len(levels))
+                self.assertEqual(result["span_ms"], round((len(levels) - 1) * 4))
+                self.assertEqual(result["rate_hz"], 250)
+        # No usable calibration: scaled to the trace, the commonest level white.
+        result = feed(AdcTracker(), [dict(p, b=p["w"]) for p in
+                                     packets_from_levels(levels, random.Random(1))])
+        self.assertFalse(result["calibrated"])
+        self.assertEqual(result["thresholds"], [])
+        self.assertEqual(min(v for _, v in result["plot"]), 0.0)
+
+    def test_robot_bars_placed_by_wheel_position(self):
+        # Stop-go motion, as at low duty: the robot reports bars in wheel
+        # positions; each must land where the trace actually saw that bar.
+        for ch, backward in (("E", False), ("R", True)):
+            with self.subTest(ch=ch, backward=backward):
+                rng = random.Random(ch)
+                levels, positions, edges = stop_go_scan(frame(ch, backward), rng)
+                offset = 5000
+                positions = [offset + p for p in positions]
                 tracker = AdcTracker()
-                for p in packets:
-                    result = tracker.feed(dict(p, b=black))
-                self.assertEqual(result["framed"]["candidates"][0]["char"], "K")
+                feed(tracker, packets_from_levels(levels, rng, noise=0.01, positions=positions))
+                robot = [(offset + round(a), offset + round(b), 600, k) for k, (a, b) in enumerate(edges)]
+                robot.append((-90_000, -89_000, 500, 99))     # never under the sensor this trace
+                result = tracker.snapshot(robot)
+                self.assertTrue(result["positions"])
+                self.assertEqual(result["moved_mm"], round((positions[-1] - positions[0]) * UM_PER_POS / 1000))
+                self.assertEqual([b[3] for b in result["bars"]], list(range(15)))
+                times = [t for t, _ in result["plot"]]
+                for (start, end, peak, seq, um), (a, b) in zip(result["bars"], edges):
+                    self.assertEqual(peak, 600)
+                    self.assertEqual(um, round((round(b) - round(a)) * UM_PER_POS))
+                    inside = [v for t, v in result["plot"] if start <= t <= end]
+                    self.assertTrue(inside and max(inside) > 0.4, (seq, start, end))
+                    self.assertTrue(times[0] <= start < end <= times[-1])
+
+    def test_bars_need_trusted_positions(self):
+        levels, positions, edges = stop_go_scan(frame("Q"), random.Random(6))
+        robot = [(round(a), round(b), 600, k) for k, (a, b) in enumerate(edges)]
+        for kw in ({"positions": positions, "pos_ok": False}, {}):
+            with self.subTest(kw=kw):
+                tracker = AdcTracker()
+                result = feed(tracker, packets_from_levels(levels, random.Random(6), **kw))
+                result = tracker.snapshot(robot)
+                self.assertEqual((result["positions"], result["moved_mm"], result["bars"]),
+                                 (False, None, []))
 
     def test_gaps_wrap_duplicates_and_invalid_packets(self):
-        levels = blurred_scan(frame("A"), NARROW, WIDE, WEAK, 1_000_000)
-        packets = packets_from_levels(levels, random.Random(1), t_us=0xffffffff - 2_000_000)
+        levels = [0.0] * 50 + [0.6] * 30 + [0.0] * 150
+        packets = packets_from_levels(levels, random.Random(1), t_us=0xffffffff - 300_000)
         tracker = AdcTracker()
-        for p in packets:           # the robot's microsecond timer wraps mid-scan
-            result = tracker.feed(p)
+        result = feed(tracker, packets)     # the robot's microsecond timer wraps mid-trace
         self.assertEqual(result["samples"], len(levels))
         self.assertNotIn("gap", result["notice"])
-        self.assertEqual(result["framed"]["candidates"][0]["char"], "A")
         self.assertEqual(tracker.feed(packets[-1]), result)   # duplicate delivery
 
         for change in ({"seq": 999}, {"stream": 1}, {"dropped": 50},
                        {"t_us": (packets[3]["t_us"] + 500_000) & 0xffffffff}):
             tracker = AdcTracker()
-            for p in packets[:3]:
-                tracker.feed(p)
+            feed(tracker, packets[:3])
             result = tracker.feed(dict(packets[3], **change))
             self.assertIn("gap", result["notice"], change)
             self.assertEqual(result["samples"], len(packets[3]["raw"]) // 3)
@@ -191,7 +124,7 @@ class AdcTests(unittest.TestCase):
             tracker = AdcTracker()
             tracker.feed(good)
             result = tracker.feed(packet)
-            self.assertEqual((result["samples"], result["runs"], result["framed"]), (0, [], None))
+            self.assertEqual((result["samples"], result["plot"], result["bars"]), (0, [], []))
             with self.assertRaises((ValueError, TypeError)):
                 parse(packet)
 
@@ -205,91 +138,18 @@ class AdcTests(unittest.TestCase):
         text = ('{"v":1,"stream":0,"seq":0,"dropped":0,"t_us":0,"tick_us":50,"w":210,"b":3300,'
                 '"raw":"abcfff","dt":"00ff"}')
         self.assertEqual(parse(json.loads(text)), ([0xabc, 0xfff], [0, 255], None))
-
-    def test_stop_go_motion_read_on_distance(self):
-        # The real E: the robot paused ~80 ms on a bar and over a space, which
-        # stretched them in time; every fit failed. Encoder positions fix it.
-        ok = {"distance": 0, "time": 0}
-        for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
-            for backward in (False, True):
-                with self.subTest(ch=ch, backward=backward):
-                    rng = random.Random(f"go{ch}{backward}")
-                    levels, positions = stop_go_scan(frame(ch, backward), rng)
-                    tracker = AdcTracker()
-                    for p in packets_from_levels(levels, rng, noise=0.015, jitter=3,
-                                                 positions=positions):
-                        result = tracker.feed(p)
-                    want = (ch, "backward" if backward else "forward")
-                    for axis, found in result["framed_axes"].items():
-                        best = found["candidates"][0]
-                        self.assertEqual((best["char"], best["direction"]), want, axis)
-                        ok[axis] += 1
-                    self.assertIn("distance", result["framed_axes"])
-                    self.assertEqual((result["axis"], result["unit"]), ("distance", "um"))
-        self.assertEqual(ok["distance"], 52)
-        self.assertLess(ok["time"], 20)      # pauses defeat most time-axis fits
-
-    def test_untrustworthy_or_missing_positions_use_time(self):
-        levels = blurred_scan(frame("Q"), NARROW, WIDE, WEAK, 1_000_000)
-        positions = [3 * k for k in range(len(levels))]       # steady motion
-        for kw in ({"positions": positions, "pos_ok": False}, {}):
-            with self.subTest(kw=kw):
-                tracker = AdcTracker()
-                for p in packets_from_levels(levels, random.Random(6), noise=0.01, **kw):
-                    result = tracker.feed(p)
-                self.assertEqual((result["axis"], result["moved_mm"]), ("time", None))
-                self.assertEqual(list(result["framed_axes"]), ["time"])
-                self.assertEqual(result["framed"]["candidates"][0]["char"], "Q")
-        # Steady motion: both axes read it; mixed validity never reaches distance.
-        tracker = AdcTracker()
-        packets = packets_from_levels(levels, random.Random(6), noise=0.01, positions=positions)
-        for i, p in enumerate(packets):
-            result = tracker.feed(dict(p, pv=0) if i == 3 else p)
-        self.assertEqual(result["axis"], "time")
-        tracker = AdcTracker()
-        for p in packets:
-            result = tracker.feed(p)
-        self.assertEqual(sorted(result["framed_axes"]), ["distance", "time"])
-        self.assertEqual(result["moved_mm"], round(positions[-1] * UM_PER_POS / 1000))
         self.assertAlmostEqual(UM_PER_POS, 34.12, places=2)   # 63 mm wheels, 2900 counts/rev
 
-    def test_hub_sends_analysis_and_replays_it(self):
-        hub = Hub()
-        live = hub.attach()
-        live.get_nowait()  # broker
-        levels = blurred_scan(frame("Z", True), NARROW, WIDE, WEAK, 1_000_000)
-        for p in packets_from_levels(levels, random.Random(2), noise=0.01):
-            hub.publish(message("robot/IS01/barcode/adc", json.dumps(p).encode()))
-        self.assertEqual(len(hub.recent), 0)
-        last = None
-        while not live.empty():
-            last = live.get_nowait()
-        self.assertEqual(last["payload"], "")
-        self.assertEqual(last["adc"]["framed"]["candidates"][0]["char"], "Z")
-        self.assertLess(len(json.dumps(last)), 60_000)
-        late = hub.attach()
-        late.get_nowait()
-        replay = late.get_nowait()
-        self.assertTrue(replay["replay"])
-        self.assertEqual(replay["adc"]["framed"]["candidates"][0]["char"], "Z")
-        hub.publish(message("robot/IS01/barcode/adc", b"not json"))
-        self.assertEqual(hub.last_barcodes["robot/IS01/barcode/adc"]["adc"]["samples"], 0)
-
-    def test_demo_shows_thresholds_missing_bars(self):
-        hub, demo, letters = Hub(), DemoBarcode(), []
-        for _ in range(160):        # 32 s of demo data, about five letters
-            for topic, packet in demo.tick():
-                hub.publish(message("robot/IS01" + topic, json.dumps(packet).encode()))
-            adc = hub.last_barcodes["robot/IS01/barcode/adc"]["adc"]
-            if adc["framed"]:
-                best = adc["framed"]["candidates"][0]
-                if not letters or letters[-1] != (best["char"], best["direction"]):
-                    letters.append((best["char"], best["direction"]))
-        self.assertGreaterEqual(len(letters), 4)
-        self.assertEqual(letters[:4], [("A", "forward"), ("B", "backward"),
-                                       ("C", "forward"), ("D", "backward")])
-        raw = hub.last_barcodes["robot/IS01/barcode/raw"]["barcode"]
-        self.assertIsNone(raw["framed"])
+    def test_full_trace_stays_small(self):
+        levels, positions, edges = stop_go_scan(frame("W") + [0] + frame("M"), random.Random(3), pauses=True,
+                                                speed=1.0)
+        tracker = AdcTracker()
+        feed(tracker, packets_from_levels(levels[:4096], random.Random(3), positions=positions[:4096]))
+        robot = [(round(a), round(b), 600, k) for k, (a, b) in enumerate(edges)]
+        result = tracker.snapshot(robot * 4)
+        self.assertEqual(result["samples"], 4096)
+        self.assertLessEqual(len(result["plot"]), 2 * barcode_adc.PLOT_BUCKETS)
+        self.assertLess(len(json.dumps(result)), 30_000)
 
 
 if __name__ == "__main__":
