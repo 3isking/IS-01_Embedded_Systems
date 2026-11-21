@@ -92,16 +92,26 @@ once, and a real branch in the test direction.
 
 ### First junction only (no barcode or dashboard)
 
-Run `make -C build_make IR_JUNCTION=right -j8` to produce a separate
-`*_ir_right.uf2`, or use `IR_JUNCTION=left`. This profile follows the line,
-commits at the first junction, drives the axle onto it, turns 90°,
-and stops until reset. Barcode instructions, MQTT commands, automatic obstacle
+Run `make -C build_make IR_JUNCTION=around -j8` to produce `*_ir_around.uf2`.
+It follows the line to the first junction, drives the axle onto it, pivots
+180°, and stops until reset. `IR_JUNCTION=left` or `right` builds a 90° test
+instead. Barcode instructions, MQTT commands, automatic obstacle
 bypass, and automatic fault reboot are not part of this test. Verify the
 `S5_BENCH` ultrasonic pins and `ROBOT_ROUTE_ENTRY_MM` before flashing, and
 start on a clear approach, not on the junction. If the status reaches
 **Moving onto the junction** but the axle passes the pivot point before the
 turn, measure the travel needed from detection to the junction centre and
 adjust `ROBOT_ROUTE_ENTRY_MM`, not the detection delay.
+
+The U-turn image calibrates to your track at boot. With the motors off, put
+GP26/GP27 at their running height over the white floor and press GP20. Keep
+still for a second, then repeat over a black sample wide enough to cover both
+sensors. Position the robot on a clear approach (tape between the sensors),
+then press GP20 a third time to allow normal startup checks and drive.
+If the robot still goes straight, capture USB serial `IR:` and `JUNCTION:`
+lines. `JUNCTION: DETECTED: ENTER` confirms detection; `TURNING` confirms
+it reached the pivot stage. Without either, check that the crossbar covers
+both sensor paths and compare the ADC readings with the calibration values.
 
 ## Bring-up checklist (do in order)
 

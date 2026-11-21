@@ -91,6 +91,14 @@ static void print_record(const RobotDiagnostic *r)
         tm_printf((UB*)"MOTION TEST: %s reason=%u progress=%d/%d counts\n", name, (UW)v[1], v[2], v[3]);
         break;
     }
+    case DIAG_JUNCTION_PHASE: {
+        static const char *const stage[] = {"IDLE", "WAIT", "DETECTED: ENTER", "SETTLE BEFORE TURN",
+                                             "TURNING", "SETTLE AFTER TURN", "DONE", "ABORTED"};
+        const char *name = v[0] >= 0 && (unsigned)v[0] < sizeof(stage) / sizeof(*stage) ? stage[v[0]] : "?";
+        tm_printf((UB*)"JUNCTION: %s action=%u mode=%u duty=%d/%d enc=%u\n",
+                  name, (UW)v[1], (UW)v[2], v[3], v[4], (UW)v[5]);
+        break;
+    }
     case DIAG_MOTION_WAIT:
         tm_printf((UB*)"MOTION TEST: wheels lifted first; release then press GP20 when range CLEAR and encoders valid. Targets forward=%u/%u turn=%u/%u counts\n",
             (UW)v[0], (UW)v[1], (UW)v[2], (UW)v[3]);

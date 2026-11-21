@@ -9,7 +9,8 @@ enum {
     DIAG_BARCODE, DIAG_US_CHANGE, DIAG_US_SAMPLE, DIAG_US_ERROR, DIAG_US_TIMING,
     DIAG_ENCODER_CAPTURE, DIAG_ENCODER_BYPASS,
     DIAG_OBSTACLE_BYPASS, /* value: phase, why, side, out_mm, pass_mm, attempt */
-    DIAG_BYPASS_SKIP      /* value: reason, stale, decision#, side, age, mode, failures */
+    DIAG_BYPASS_SKIP,     /* value: reason, stale, decision#, side, age, mode, failures */
+    DIAG_JUNCTION_PHASE   /* value: stage, action, mode, left/right duty, encoder valid */
 };
 typedef struct {
     UW kind;

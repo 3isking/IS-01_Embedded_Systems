@@ -28,8 +28,8 @@ static void nav_status_task(INT stacd, void *exinf)
     tm_printf((UB*)"FIRMWARE: lightweight-telemetry-v5 encoder-bypass-option built %s %s debug=%u sample=%u ms\n",
               __DATE__, __TIME__, (UINT)ROBOT_BARCODE_DEBUG, (UINT)ROBOT_LINE_PERIOD_MS);
 #if APP_IR_JUNCTION
-    tm_printf((UB*)"IR JUNCTION TEST: %s at first both-black marker, then stop until reset.\n",
-              APP_IR_JUNCTION == ROUTE_LEFT ? "LEFT" : "RIGHT");
+    tm_printf((UB*)"IR JUNCTION TEST: %s at first junction, then stop until reset.\n",
+              APP_IR_JUNCTION == ROUTE_LEFT ? "LEFT" : APP_IR_JUNCTION == ROUTE_RIGHT ? "RIGHT" : "U-TURN");
 #endif
     tm_printf((UB*)"DRIVE: slow profile cruise=%u steer_trim=%u sharp=%u boost=%u (PWM percent)\n",
               (UINT)ROBOT_BASE_DUTY, (UINT)ROBOT_STEER_DUTY,
@@ -83,6 +83,11 @@ static void nav_status_task(INT stacd, void *exinf)
         ER er = robot_snapshot(&s);
         if (er == E_OK) {
             UW now = robot_now_ms();
+#if APP_IR_JUNCTION == 3
+            tm_printf((UB*)"IR: GP26=%u GP27=%u line=%u recent=%u stage=%u\n",
+                      (UINT)s.line.raw[0], (UINT)s.line.raw[1], (UINT)s.line.state,
+                      (UINT)s.line.junction_recent, (UINT)s.motor.route.stage);
+#endif
 #if TERRAIN_SERIAL_DEBUG && TERRAIN_RAW_DEBUG
             const ImuDiagnostics *imu = &s.terrain.sensor;
             tm_printf((UB*)"IMU BUS: sensor=%s addr=0x%02x SDA=%u SCL=%u error=%s abort=0x%08x attempts=%u\n",

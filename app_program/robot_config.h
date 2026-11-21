@@ -85,13 +85,13 @@
 #define ROBOT_BARCODE_ROUTE_ENABLE 1 /* mapping: config/barcode_routes.def */
 #endif
 #ifndef APP_IR_JUNCTION
-#define APP_IR_JUNCTION 0 /* 1 left, 2 right; set by IR_JUNCTION=left/right */
+#define APP_IR_JUNCTION 0 /* 1 left, 2 right, 3 U-turn; set by IR_JUNCTION */
 #endif
 #define ROBOT_JUNCTION_READY (ROBOT_ENCODER_FEEDBACK_ENABLE && ROBOT_ULTRASONIC_STOP_ENABLE && \
     !ROBOT_STRAIGHT_TEST && !ROBOT_MOTION_TEST && !ROBOT_ULTRASONIC_DEBUG_ONLY && \
     !ROBOT_ENCODER_POWER_TEST && !ROBOT_ENCODER_CALIBRATION)
 #if APP_IR_JUNCTION && (!ROBOT_JUNCTION_READY || !ROBOT_DRIVE_ENABLE || APP_TEST || \
-                       APP_JUNCTION_TEST || (APP_IR_JUNCTION != 1 && APP_IR_JUNCTION != 2))
+                       APP_JUNCTION_TEST || APP_IR_JUNCTION < 1 || APP_IR_JUNCTION > 3)
 #error "One-shot IR junction test requires normal motor/sensor tasks, encoders and obstacle stops"
 #endif
 #define ROBOT_BARCODE_ROUTE_AVAILABLE (ROBOT_BARCODE_ROUTE_ENABLE && ROBOT_JUNCTION_READY && !APP_IR_JUNCTION)
@@ -232,9 +232,12 @@
 #define ROBOT_AUTO_RECOVERY_MAX 3u
 #define ROBOT_AUTO_RECOVERY_CLEAR_MS 10000u
 
-/* Set 1 to use log-derived WHITE/BLACK ADC counts immediately on boot;
- * set 0 to require interactive GP20 WHITE/BLACK button calibration. */
-#define ROBOT_SKIP_IR_CALIBRATION 1
+/* The U-turn test calibrates on this track instead of using old presets.
+ * For other images, set 0 to require the same GP20 calibration. */
+#ifndef ROBOT_SKIP_IR_CALIBRATION
+#define ROBOT_SKIP_IR_CALIBRATION (APP_IR_JUNCTION != 3)
+#endif
+#define ROBOT_IR_TEST_MIN_CONTRAST 200 /* reject a miscalibrated sensor in the U-turn test */
 #define ROBOT_IR_WHITE_GP26 210u
 #define ROBOT_IR_WHITE_GP27 210u
 /* Same surface presets as the GP26 line-following sensor. */

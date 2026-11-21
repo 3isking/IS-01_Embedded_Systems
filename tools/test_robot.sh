@@ -16,7 +16,7 @@ bash "$root/tools/test_barcode.sh"
     "$root/testing/integration/test_junction_route.c" \
     "$root/app_program/robot_control.c" -o "$work/test_junction_route"
 "$work/test_junction_route"
-for direction in 1 2; do
+for direction in 1 2 3; do
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
         -DAPP_IR_JUNCTION="$direction" "$root/testing/integration/test_ir_junction.c" \
         "$root/app_program/robot_control.c" -o "$work/test_ir_junction"

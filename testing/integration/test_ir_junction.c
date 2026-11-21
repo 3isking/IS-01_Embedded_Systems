@@ -82,8 +82,16 @@ int main(void)
     d = tick(&c, &w, now, 0, 0, false);
     int dir = APP_IR_JUNCTION == ROUTE_RIGHT ? 1 : -1;
     assert(d.left_duty == dir * ROBOT_ROUTE_TURN_DUTY && d.right_duty == -d.left_duty);
-    w.left += dir * encoder_turn_target_counts(90000, LEFT_ENCODER_COUNTS_PER_REV);
-    w.right -= dir * encoder_turn_target_counts(90000, RIGHT_ENCODER_COUNTS_PER_REV);
+    int32_t left_start = w.left, right_start = w.right;
+    if (APP_IR_JUNCTION == ROUTE_AROUND) {
+        w.left = left_start + dir * encoder_turn_target_counts(90000, LEFT_ENCODER_COUNTS_PER_REV);
+        w.right = right_start - dir * encoder_turn_target_counts(90000, RIGHT_ENCODER_COUNTS_PER_REV);
+        d = tick(&c, &w, now += 100, 0, 0, false);
+        assert(c.route.status.stage == ROUTE_TURN && d.left_duty < 0 && d.right_duty > 0);
+    }
+    int32_t angle = APP_IR_JUNCTION == ROUTE_AROUND ? 180000 : 90000;
+    w.left = left_start + dir * encoder_turn_target_counts(angle, LEFT_ENCODER_COUNTS_PER_REV);
+    w.right = right_start - dir * encoder_turn_target_counts(angle, RIGHT_ENCODER_COUNTS_PER_REV);
     d = tick(&c, &w, now += 100, 0, 0, false);
     assert(!d.left_duty && !d.right_duty && c.route.status.stage == ROUTE_SETTLE_EXIT);
     d = tick(&c, &w, now += ROBOT_ROUTE_SETTLE_MS, 0, 0, false);

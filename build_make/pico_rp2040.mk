@@ -126,8 +126,10 @@ else ifeq ($(IR_JUNCTION),left)
 IR_JUNCTION_ACTION := 1
 else ifeq ($(IR_JUNCTION),right)
 IR_JUNCTION_ACTION := 2
+else ifeq ($(IR_JUNCTION),around)
+IR_JUNCTION_ACTION := 3
 else
-$(error Unknown IR_JUNCTION '$(IR_JUNCTION)'; use none, left, or right)
+$(error Unknown IR_JUNCTION '$(IR_JUNCTION)'; use none, left, right, or around)
 endif
 ifneq ($(IR_JUNCTION_ACTION),0)
 ifneq ($(TEST)$(JUNCTION_TEST),00)
