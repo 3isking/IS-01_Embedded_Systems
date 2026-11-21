@@ -53,6 +53,7 @@ static void bypass_handover(RobotControl *c)
     c->obstacle = false;
     c->lost_pending = false;
     c->crossing_pending = false;
+    c->junction_probe = false;
     c->last_error = 0;
     c->turn_ticks = 0;
 }
@@ -211,6 +212,9 @@ void motor_task(INT stacd, void *exinf)
                     if (bypass.phase == BP_DONE) {
                         bypass_failures = 0;
                         bypass_off_line = false; /* ALIGN brought a sensor onto the tape */
+                        /* The tape is already located; steer onto it without probing. */
+                        control.junction_probe = true;
+                        control.junction_probe_since = now - ROBOT_IR_JUNCTION_OBSERVE_MS;
                     } else {
                         ++bypass_failures;
                         /* Aborted beside the line: both sensors white reads as

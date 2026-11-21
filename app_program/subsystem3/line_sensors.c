@@ -11,6 +11,7 @@
 #include "../subsystem2/drv_encoder.h" /* read-only position for the ADC stream */
 #include "barcode_capture.h"
 #include "barcode_sensor.h"
+#include "ir_junction.h"
 #if ROBOT_BARCODE_ROUTE_AVAILABLE
 #include "../subsystem1/diagnostics.h"
 #include "barcode_nav.h"
@@ -185,6 +186,7 @@ void line_sensors_task(INT stacd, void *exinf)
 #endif
     if (!barcode_calibrated)
         tm_printf((UB*)"BARCODE: GP28 calibration invalid; timing capture and route decoding disabled\n");
+    IrJunction junction = {0};
     for (;;) {
         UW work_start = in_w(TIMER_TIMERAWL);
         runtime_begin(&runtime_line, work_start, ROBOT_LINE_PERIOD_MS * 1000u);
@@ -208,9 +210,12 @@ void line_sensors_task(INT stacd, void *exinf)
             debug.max_gap_us = sample_us - debug_last_sample;
         debug_last_sample = sample_us;
 #endif
-        line.state = adc_ok
-            ? robot_line_classify(line.raw, white, black, &line.error) : ROBOT_LINE_FAULT;
+        uint8_t black_mask = 0;
+        line.state = adc_ok ? robot_line_classify_mask(line.raw, white, black, &line.error,
+                                                       &black_mask) : ROBOT_LINE_FAULT;
         line.timestamp_ms = robot_now_ms();
+        line.junction_recent = ir_junction_sample(&junction, line.timestamp_ms, black_mask,
+                                                  line.state != ROBOT_LINE_FAULT);
 #if ROBOT_BARCODE_ADC_STREAM || ROBOT_BARCODE_ROUTE_AVAILABLE
         EncoderReading wheels;
         encoder_read(&wheels); /* bounded snapshot; share it with the ADC stream */

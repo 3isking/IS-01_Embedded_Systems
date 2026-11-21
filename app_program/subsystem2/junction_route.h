@@ -60,7 +60,7 @@ static inline void junction_route_settle(RobotRoute *r, uint8_t stage, uint32_t 
 }
 
 static inline bool junction_route_finish(RobotControl *c, const RobotLine *line,
-                                         RobotDecision *out)
+                                         uint32_t now, RobotDecision *out)
 {
     if (line->state == ROBOT_LINE_AMBIGUOUS) {
         /* A wide/uncleared marking: don't blindly drive off the junction. */
@@ -68,6 +68,9 @@ static inline bool junction_route_finish(RobotControl *c, const RobotLine *line,
         return true;
     }
     c->route.status.stage = ROUTE_DONE;
+    /* Handoff to the selected branch is not an undecided approach. */
+    c->junction_probe = line->error != 0;
+    c->junction_probe_since = now - ROBOT_IR_JUNCTION_OBSERVE_MS;
     c->last_error = 0;
     c->turn_ticks = 0;
 #if APP_IR_JUNCTION
@@ -196,7 +199,7 @@ static inline bool junction_route_step(RobotControl *c, const RobotLine *line,
         }
         if (now - r->still_since < ROBOT_ROUTE_SETTLE_MS) return true;
         if (r->status.stage == ROUTE_SETTLE_EXIT)
-            return junction_route_finish(c, line, out);
+            return junction_route_finish(c, line, now, out);
         int32_t angle = r->status.action == ROUTE_AROUND ? 180000 : 90000;
         r->target[0] = encoder_turn_target_counts(angle, LEFT_ENCODER_COUNTS_PER_REV);
         r->target[1] = encoder_turn_target_counts(angle, RIGHT_ENCODER_COUNTS_PER_REV);
@@ -221,7 +224,7 @@ static inline bool junction_route_step(RobotControl *c, const RobotLine *line,
         return true;
     }
     if (dl >= r->target[0] && dr >= r->target[1]) {
-        if (r->status.action == ROUTE_FORWARD) return junction_route_finish(c, line, out);
+        if (r->status.action == ROUTE_FORWARD) return junction_route_finish(c, line, now, out);
         junction_route_settle(r, turning ? ROUTE_SETTLE_EXIT : ROUTE_SETTLE_TURN, now, w);
         return true;
     }

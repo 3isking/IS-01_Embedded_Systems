@@ -130,7 +130,9 @@
 #define ROBOT_STEER_MIN_DUTY 12 /* minimum trim must not exceed ROBOT_STEER_DUTY */
 #define ROBOT_SHARP_ERROR 300 /* engage tight pivot at 30% differential, not 60% */
 #define ROBOT_IR_JUNCTION_LEVEL 450 /* both steering sensors >= 45% calibrated black */
-#define ROBOT_IR_JUNCTION_OBSERVE_MS 120u /* bounded straight approach on a strong one-sided edge */
+#define ROBOT_IR_JUNCTION_OBSERVE_MS 150u /* give a new steering correction time to resolve */
+#define ROBOT_IR_JUNCTION_SKEW_MS 60u /* max time between the two sensors seeing black */
+#define ROBOT_IR_JUNCTION_HOLD_MS 25u /* keep fast IR detections visible to the motor loop */
 #define ROBOT_CROSSING_MAX_MS 250u /* cap for a crossing without a queued choice */
 #define ROBOT_SHARP_INNER_DUTY 0 /* inner wheel 0% on steep bend for tight pivot */
 #define ROBOT_STEER_DIRECTION (-1) /* -1 reverses turn side to match M1/M2 & IR wiring */

@@ -1,20 +1,55 @@
 #include <assert.h>
 #include <stdio.h>
 #include "subsystem2/junction_route.h"
+#include "subsystem3/ir_junction.h"
 
-static RobotDecision tick(RobotControl *c, RobotWheels *w, uint32_t now,
-                          unsigned left, unsigned right, bool blocked)
+static RobotSnapshot sample(IrJunction *ir, uint32_t now, unsigned left, unsigned right, bool blocked)
 {
     const uint16_t white[3] = {200, 200, 0}, black[3] = {3200, 3200, 0};
     const uint16_t raw[3] = {200 + 3 * left, 200 + 3 * right, 4095};
     RobotSnapshot s = {.line = {.timestamp_ms = now, .barcode_char = 'U', .barcode_seq = 1},
         .range = {now, 100, blocked ? ROBOT_RANGE_BLOCKED : ROBOT_RANGE_CLEAR, 0}};
-    s.line.state = robot_line_classify(raw, white, black, &s.line.error);
+    uint8_t mask;
+    s.line.state = robot_line_classify_mask(raw, white, black, &s.line.error, &mask);
+    if (ir) s.line.junction_recent = ir_junction_sample(ir, now, mask, true);
+    return s;
+}
+
+static RobotDecision tick(RobotControl *c, RobotWheels *w, uint32_t now,
+                          unsigned left, unsigned right, bool blocked)
+{
+    RobotSnapshot s = sample(NULL, now, left, right, blocked);
     return robot_control_with_wheels(c, &s, now, true, w);
+}
+
+static void test_ir_capture(void)
+{
+    RobotControl c = {.started = true};
+    RobotWheels w = {.valid = true};
+    IrJunction ir = {0};
+    RobotDecision d = tick(&c, &w, 1000, 200, 0, false);
+    assert(d.left_duty == d.right_duty && c.junction_probe);
+    RobotSnapshot s = sample(&ir, 1002, 700, 0, false);
+    assert(!s.line.junction_recent);
+    s = sample(&ir, 1044, 0, 700, false);
+    assert(s.line.state == ROBOT_LINE_FOUND && s.line.junction_recent);
+    s = sample(&ir, 1050, 0, 0, false); /* marker cleared before motor tick */
+    assert(s.line.state == ROBOT_LINE_FOUND && s.line.junction_recent);
+    d = robot_control_with_wheels(&c, &s, 1050, true, &w);
+    assert(d.mode == ROBOT_JUNCTION && c.route.status.stage == ROUTE_ENTER);
+
+    ir = (IrJunction){0};
+    assert(!ir_junction_sample(&ir, UINT32_MAX - 10, 2, true));
+    assert(ir_junction_sample(&ir, 5, 1, true));
+    assert(!ir_junction_sample(&ir, 5 + ROBOT_IR_JUNCTION_HOLD_MS, 0, true));
+    assert(!ir_junction_sample(&ir, 40, 0, false));
+    assert(!ir_junction_sample(&ir, 42, 2, true));
+    assert(!ir_junction_sample(&ir, 42 + ROBOT_IR_JUNCTION_SKEW_MS + 1, 1, true));
 }
 
 int main(void)
 {
+    test_ir_capture();
     RobotControl c = {.started = true};
     RobotWheels w = {.valid = true};
     RobotDecision d = tick(&c, &w, 1000, 1000, 0, false);

@@ -34,6 +34,7 @@ typedef struct {
     int16_t error;   /* -1000 left .. +1000 right, not a motor command */
     uint8_t state;
     uint8_t barcode_char; /* latest complete single-character frame, or 0 */
+    bool junction_recent; /* fast IR task observed both sensors on tape, possibly staggered */
     uint32_t barcode_seq; /* increments once per scan, including repeated characters */
 } RobotLine;
 
@@ -124,4 +125,7 @@ RobotDecision robot_control_with_wheels(RobotControl *control, const RobotSnapsh
                                        uint32_t now_ms, bool drive_enabled, const RobotWheels *wheels);
 uint8_t robot_line_classify(const uint16_t raw[3], const uint16_t white[3],
                             const uint16_t black[3], int16_t *error);
+/* Bit 0 is GP26, bit 1 is GP27, each at the junction black threshold. */
+uint8_t robot_line_classify_mask(const uint16_t raw[3], const uint16_t white[3],
+                                 const uint16_t black[3], int16_t *error, uint8_t *black_mask);
 #endif

@@ -18,6 +18,13 @@ static RobotDecision step(RobotControl *c, RobotSnapshot *s, uint32_t now)
     return robot_control_step(c, s, now, true);
 }
 
+/* Legacy torque checks inspect steering after the observation window. */
+static RobotDecision settled_edge(RobotControl *c, RobotSnapshot *s, uint32_t now)
+{
+    step(c, s, now - ROBOT_IR_JUNCTION_OBSERVE_MS);
+    return step(c, s, now);
+}
+
 static RobotControl started(void)
 {
     RobotControl c = {0};
@@ -132,7 +139,7 @@ static void test_sensor_recovery(void)
     recovery_dwell(&c, &s, UINT32_MAX - 500);
 }
 
-static void test_immediate_steering(void)
+static void test_steering_observation(void)
 {
     const uint32_t starts[] = {3000, UINT32_MAX - 100};
     for (unsigned i = 0; i < 2; ++i) {
@@ -140,10 +147,16 @@ static void test_immediate_steering(void)
             RobotControl c = started();
             uint32_t start = starts[i];
             RobotSnapshot s = healthy(start);
-            s.line.error = sign * 1000;
+            s.line.error = sign * 150; /* even the weakest correction waits */
             RobotDecision d = step(&c, &s, start);
-            assert(d.left_duty == 0 || d.right_duty == 0);
+            assert(d.left_duty == ROBOT_BASE_DUTY && d.right_duty == ROBOT_BASE_DUTY);
             assert(!c.crossing_pending);
+            RobotControl bend = c;
+            s.line.error = -sign * 1000;
+            d = step(&bend, &s, start + ROBOT_IR_JUNCTION_OBSERVE_MS - 1);
+            assert(d.left_duty == d.right_duty);
+            d = step(&bend, &s, start + ROBOT_IR_JUNCTION_OBSERVE_MS);
+            assert(d.left_duty != d.right_duty);
             s.line.state = ROBOT_LINE_AMBIGUOUS;
             d = step(&c, &s, start + 10);
             assert(d.left_duty == ROBOT_BASE_DUTY && d.right_duty == ROBOT_BASE_DUTY);
@@ -161,7 +174,7 @@ static void test_immediate_steering(void)
 
 int main(void)
 {
-    test_immediate_steering();
+    test_steering_observation();
     test_sensor_recovery();
     RobotControl c = {0};
     RobotSnapshot s = healthy(0);
@@ -186,7 +199,7 @@ int main(void)
     d = step(&c, &s, 3000);
     assert(d.mode == ROBOT_FOLLOWING && d.left_duty == ROBOT_BASE_DUTY);
     s.line.error = 1000 * ROBOT_STEER_DIRECTION;
-    d = step(&c, &s, 3010);
+    d = settled_edge(&c, &s, 3010);
     assert(d.left_duty > d.right_duty && d.right_duty == ROBOT_SHARP_INNER_DUTY);
     int8_t first_outer = d.left_duty;
     d = step(&c, &s, 3020); /* sustained bend boosts outer wheel further */
@@ -244,7 +257,7 @@ int main(void)
     c = started();
     s.line.state = ROBOT_LINE_FOUND;
     s.line.error = -1000; /* left sensor enters curve first */
-    d = step(&c, &s, 3500);
+    d = settled_edge(&c, &s, 3500);
     assert(d.mode == ROBOT_FOLLOWING &&
            (ROBOT_STEER_DIRECTION > 0 ? d.left_duty < d.right_duty : d.left_duty > d.right_duty));
     s.line.state = ROBOT_LINE_AMBIGUOUS; /* crossbar after one-sided entry */
@@ -307,7 +320,7 @@ int main(void)
             s = healthy(3000);
             s.line.state = state;
             s.line.error = error;
-            d = step(&c, &s, 3000);
+            d = pattern == 1 || pattern == 2 ? settled_edge(&c, &s, 3000) : step(&c, &s, 3000);
             if (pattern == 0)
                 assert(d.left_duty == ROBOT_BASE_DUTY && d.right_duty == ROBOT_BASE_DUTY);
             else if (pattern == 1)
@@ -345,7 +358,7 @@ int main(void)
     s = healthy(3000);
     s.line.state = ROBOT_LINE_FOUND;
     s.line.error = error;
-    d = step(&c, &s, 3000);
+    d = settled_edge(&c, &s, 3000);
     assert(ROBOT_STEER_DIRECTION > 0
                 ? (d.left_duty == 0 && d.right_duty >= ROBOT_SHARP_OUTER_DUTY)
                 : (d.right_duty == 0 && d.left_duty >= ROBOT_SHARP_OUTER_DUTY));

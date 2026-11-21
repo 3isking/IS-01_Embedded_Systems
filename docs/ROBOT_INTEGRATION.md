@@ -71,18 +71,20 @@ terrain_task (18, any)   ─┘          ▲    stop flag + tk_wup_tsk ──┘
 
 ## Steering and crossroads tuning
 
-GP26/GP27 straddle the tape; GP28 is barcode-only. When both steering
-sensors reach `ROBOT_IR_JUNCTION_LEVEL` (45% calibrated black), the current
-motor tick commits the junction choice. While looking for a junction, a
-strong one-sided edge keeps the robot straight for up to
-`ROBOT_IR_JUNCTION_OBSERVE_MS` (120 ms), giving the other sensor time to reach
-the tape. This window never delays a both-black decision, does not restart on
-an edge that switches sides, and does not apply during ordinary following
-without a pending choice. A centred sample rearms detection; a one-sided
-trailing edge doesn't. Without a choice, the robot travels straight on
-both-black for at most `ROBOT_CROSSING_MAX_MS`. Startup and fault recovery
-still require FOUND. The stop to let the wheels settle before reversing is
-part of the manoeuvre, not a wait to choose a direction.
+GP26/GP27 straddle the tape; GP28 is barcode-only. Before applying a new
+steering correction, the robot holds its heading for up to
+`ROBOT_IR_JUNCTION_OBSERVE_MS` (150 ms), even on a weak edge and with no
+queued instruction. The timer doesn't restart when the edge switches sides.
+If no junction appears, normal steering takes over at the end of the window.
+
+The IR task checks whether both sensors reach `ROBOT_IR_JUNCTION_LEVEL`
+(45% calibrated black) within `ROBOT_IR_JUNCTION_SKEW_MS` (60 ms) of each
+other. It holds a short detection for 25 ms so the motor loop can see it
+between samples. The junction manoeuvre takes priority immediately; it does
+not wait out the 150 ms. A centred sample after the match clears rearms
+junction detection; a single trailing edge does not. Without a choice, the
+robot crosses straight. Handoff from a completed turn or obstacle bypass
+can steer onto the line immediately. Safety and motor-settling checks still apply.
 
 Two sensors cannot distinguish a crossroads from every wide bend or infer
 which exits exist. Use a marker wide enough to cover both GP26 and GP27 at
@@ -92,7 +94,7 @@ once, and a real branch in the test direction.
 
 Run `make -C build_make IR_JUNCTION=right -j8` to produce a separate
 `*_ir_right.uf2`, or use `IR_JUNCTION=left`. This profile follows the line,
-commits at the first both-black junction, drives the axle onto it, turns 90°,
+commits at the first junction, drives the axle onto it, turns 90°,
 and stops until reset. Barcode instructions, MQTT commands, automatic obstacle
 bypass, and automatic fault reboot are not part of this test. Verify the
 `S5_BENCH` ultrasonic pins and `ROBOT_ROUTE_ENTRY_MM` before flashing, and

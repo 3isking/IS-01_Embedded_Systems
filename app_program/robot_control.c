@@ -93,13 +93,15 @@ RobotDecision robot_control_with_wheels(RobotControl *c, const RobotSnapshot *s,
     bool range_valid = range_fresh && range_ok;
     bool range_blocked = range_ok && s->range.state == ROBOT_RANGE_BLOCKED;
     bool line_valid = line_fresh && s->line.state == ROBOT_LINE_FOUND;
+    bool junction_seen = line_fresh && (s->line.state == ROBOT_LINE_AMBIGUOUS ||
+                                        (line_valid && s->line.junction_recent));
 
     if (c->latched) {
         /* Only sensor faults may auto-recover. Publishers withdraw their
          * sensor stop bits on a healthy update; local history remains latched
          * here until BOTH sensors stay healthy. A frozen snapshot, blocked
          * path, disabled drive or interrupted control loop cannot re-arm. */
-        bool healthy = line_valid && range_valid &&
+        bool healthy = line_valid && !junction_seen && range_valid &&
                        s->range.state == ROBOT_RANGE_CLEAR &&
                        !(s->faults & ROBOT_SENSOR_FAULTS) &&
                        !(s->stop_latched & ROBOT_SENSOR_FAULTS);
@@ -138,7 +140,7 @@ RobotDecision robot_control_with_wheels(RobotControl *c, const RobotSnapshot *s,
     if (!c->started) {
         /* No launch on stale data, a junction, failed calibration or a blocked
          * path. WiFi and unavailable terrain odometry do not authorize motion. */
-        bool ready = line_valid && range_valid && s->range.state == ROBOT_RANGE_CLEAR &&
+        bool ready = line_valid && !junction_seen && range_valid && s->range.state == ROBOT_RANGE_CLEAR &&
                      !(s->faults & (ROBOT_FAULT_MOTOR | ROBOT_FAULT_SYSTEM));
         if (!ready) c->ready_pending = false;
         else if (!c->ready_pending) {
@@ -180,11 +182,12 @@ RobotDecision robot_control_with_wheels(RobotControl *c, const RobotSnapshot *s,
         return stopped(ROBOT_OBSTACLE_HOLD, 0);
     }
     c->obstacle = false;
-    /* Commit on the first both-black motor tick, even during observation.
-     * Rearm on a centred sample, not on a trailing single-sensor edge. */
-    if (line_valid && s->line.error == 0) c->crossing_pending = false;
-    bool new_junction = line_both_black && !c->crossing_pending;
+    /* A fast IR match takes priority over a steering correction, even if
+     * the current raw sample has already cleared the marker. */
+    if (line_valid && !junction_seen && s->line.error == 0) c->crossing_pending = false;
+    bool new_junction = junction_seen && !c->crossing_pending;
     if (new_junction) {
+        c->junction_probe = false;
         c->crossing_pending = true;
         c->crossing_since = now;
     }
@@ -195,7 +198,7 @@ RobotDecision robot_control_with_wheels(RobotControl *c, const RobotSnapshot *s,
 #endif
     int16_t prev_error = c->last_error;
     int steer_error = s->line.error;
-    if (line_both_black) {
+    if (junction_seen) {
         /* A crossbar often reaches one sensor first. Never carry that brief
          * turn into both-black: prefer straight through the junction. Bound
          * blind travel on a wide marking and require it to clear to retry. */
@@ -214,21 +217,19 @@ RobotDecision robot_control_with_wheels(RobotControl *c, const RobotSnapshot *s,
         c->turn_ticks = 0;
     int signed_steer = steer_error * ROBOT_STEER_DIRECTION;
     int mag = signed_steer < 0 ? -signed_steer : signed_steer;
-#if ROBOT_JUNCTION_AVAILABLE
-    bool watch_junction = !c->crossing_pending && wheels && wheels->valid &&
-        (c->route.status.stage == ROUTE_WAIT || (APP_IR_JUNCTION && c->route.status.stage == ROUTE_IDLE));
-    if (!watch_junction || mag == 0) c->junction_probe = false;
-    if (watch_junction && !c->junction_probe && mag >= ROBOT_IR_JUNCTION_LEVEL) {
-        c->junction_probe = true;
-        c->junction_probe_since = now;
+    if (!c->crossing_pending) {
+        /* Start on the first steering error, even a weak one. A continued
+         * edge or a sign change cannot extend this observation window. */
+        if (!c->junction_probe && mag) {
+            c->junction_probe = true;
+            c->junction_probe_since = now;
+        }
+        if (c->junction_probe && now - c->junction_probe_since < ROBOT_IR_JUNCTION_OBSERVE_MS) {
+            c->turn_ticks = 0;
+            return (RobotDecision){ROBOT_BASE_DUTY, ROBOT_BASE_DUTY, ROBOT_FOLLOWING, 0};
+        }
+        if (!mag) c->junction_probe = false;
     }
-    /* A skewed approach can hit one sensor first. Hold heading briefly, but
-     * don't repeatedly extend the window if an edge persists or swaps sides. */
-    if (c->junction_probe && now - c->junction_probe_since < ROBOT_IR_JUNCTION_OBSERVE_MS) {
-        c->turn_ticks = 0;
-        return (RobotDecision){ROBOT_BASE_DUTY, ROBOT_BASE_DUTY, ROBOT_FOLLOWING, 0};
-    }
-#endif
     if (mag == 0) {
         c->turn_ticks = 0;
         return (RobotDecision){ROBOT_BASE_DUTY, ROBOT_BASE_DUTY, ROBOT_FOLLOWING, 0};
@@ -256,12 +257,19 @@ RobotDecision robot_control_with_wheels(RobotControl *c, const RobotSnapshot *s,
 uint8_t robot_line_classify(const uint16_t raw[3], const uint16_t white[3],
                             const uint16_t black[3], int16_t *error)
 {
+    return robot_line_classify_mask(raw, white, black, error, NULL);
+}
+
+uint8_t robot_line_classify_mask(const uint16_t raw[3], const uint16_t white[3],
+                                 const uint16_t black[3], int16_t *error, uint8_t *black_mask)
+{
     /* GP28 (index 2) is barcode-only. GP26/GP27 straddle the black line:
      * both white = straight; black on either side = steer toward that side.
      * This layout cannot distinguish a centred line from a completely lost
      * line when both sensors see white. FOUND means a usable steering state. */
     int value[2] = {0};
     *error = 0;
+    if (black_mask) *black_mask = 0;
     for (unsigned i = 0; i < 2; ++i) {
         int contrast = (int)black[i] - white[i];
         if (raw[i] > 4095 || white[i] > 4095 || black[i] > 4095 ||
@@ -278,6 +286,7 @@ uint8_t robot_line_classify(const uint16_t raw[3], const uint16_t white[3],
     }
     bool left_black = value[0] >= ROBOT_IR_JUNCTION_LEVEL;
     bool right_black = value[1] >= ROBOT_IR_JUNCTION_LEVEL;
+    if (black_mask) *black_mask = left_black | (right_black << 1);
     if (left_black && right_black)
         return ROBOT_LINE_AMBIGUOUS; /* junction/wide marking: bounded crossing */
     /* Proportional steering above a 15% white deadband so edge grazing curves
