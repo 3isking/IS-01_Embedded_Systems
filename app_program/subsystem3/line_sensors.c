@@ -219,12 +219,13 @@ void line_sensors_task(INT stacd, void *exinf)
             debug.max_gap_us = sample_us - debug_last_sample;
         debug_last_sample = sample_us;
 #endif
-        uint8_t black_mask = 0;
         line.state = adc_ok ? robot_line_classify_mask(line.raw, white, black, &line.error,
-                                                       &black_mask) : ROBOT_LINE_FAULT;
+                                                       &line.black_mask) : ROBOT_LINE_FAULT;
         line.timestamp_ms = robot_now_ms();
-        line.junction_recent = ir_junction_sample(&junction, line.timestamp_ms, black_mask,
+        line.junction_recent = ir_junction_sample(&junction, line.timestamp_ms, line.black_mask,
                                                   line.state != ROBOT_LINE_FAULT);
+        line.edge_mask = junction.edge_mask;
+        line.edge_ms = junction.edge_ms;
 #if ROBOT_BARCODE_ADC_STREAM || ROBOT_BARCODE_ROUTE_AVAILABLE
         EncoderReading wheels;
         encoder_read(&wheels); /* bounded snapshot; share it with the ADC stream */

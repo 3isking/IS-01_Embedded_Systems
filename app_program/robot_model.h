@@ -33,8 +33,11 @@ typedef struct {
     uint16_t raw[3]; /* GP26 steering-left / GP27 steering-right / GP28 barcode */
     int16_t error;   /* -1000 left .. +1000 right, not a motor command */
     uint8_t state;
+    uint8_t black_mask; /* instantaneous calibrated GP26/GP27 black bits */
+    uint8_t edge_mask;  /* last unambiguous tape edge sampled by the IR task */
+    uint32_t edge_ms;
     uint8_t barcode_char; /* latest complete single-character frame, or 0 */
-    bool junction_recent; /* fast IR task observed both sensors on tape, possibly staggered */
+    bool junction_recent; /* fast IR task confirmed consecutive simultaneous both-black samples */
     uint32_t barcode_seq; /* increments once per scan, including repeated characters */
 } RobotLine;
 
@@ -47,7 +50,8 @@ typedef struct {
 /* Wire values for the dashboard's route status. */
 enum { ROUTE_NONE, ROUTE_LEFT, ROUTE_RIGHT, ROUTE_AROUND, ROUTE_FORWARD };
 enum { ROUTE_IDLE, ROUTE_WAIT, ROUTE_ENTER, ROUTE_SETTLE_TURN, ROUTE_TURN,
-       ROUTE_SETTLE_EXIT, ROUTE_DONE, ROUTE_ABORTED };
+       ROUTE_SETTLE_EXIT, ROUTE_DONE, ROUTE_ABORTED, ROUTE_ALIGN_UTURN,
+       ROUTE_WIGGLE_RIGHT, ROUTE_WIGGLE_LEFT, ROUTE_OVERSHOOT_UTURN };
 typedef struct { uint8_t character, action, stage; } RobotRouteStatus;
 
 typedef struct {
@@ -94,6 +98,7 @@ typedef struct {
     RobotRouteStatus status;
     uint32_t seen_seq, since, still_since;
     int32_t origin[2], target[2];
+    uint32_t align_start;
     bool resync;
     uint32_t manual_session, manual_id, manual_stamp, manual_since;
     uint8_t manual_result;
@@ -104,6 +109,7 @@ typedef struct {
     bool junction_hold; /* first junction claimed: measured entry, then hold until reset */
     bool crossing_pending; /* one crossing until steering sensors centre again */
     bool junction_probe; /* already observing this one-sided edge */
+    bool probe_saw_black; /* grant the threshold-crossing grace only once per approach */
     uint32_t recovery_since, recovery_checked, recovery_range_timestamp;
     uint8_t recovery_samples;
     bool recovery_pending;

@@ -5,33 +5,31 @@
 #include <stdint.h>
 
 typedef struct {
-    uint32_t hit[2], match;
-    uint8_t seen;
-    bool matched;
+    uint32_t last_both, match, edge_ms;
+    uint8_t edge_mask;
+    bool previous_both, matched;
 } IrJunction;
 
-/* Capture at IR sample rate, not motor tick rate. Two distinct sensors must
- * see black within the skew window. Keep short matches visible to the motor
- * owner without replacing the instantaneous steering error or sensor state. */
+/* Confirm at the fast IR rate: two consecutive both-black samples. Alternating
+ * steering edges never qualify. Retain only a confirmed match for the motor. */
 static inline bool ir_junction_sample(IrJunction *ir, uint32_t now, uint8_t mask, bool valid)
 {
     if (!valid) {
         *ir = (IrJunction){0};
         return false;
     }
-    for (unsigned i = 0; i < 2; ++i) {
-        unsigned bit = 1u << i;
-        if (mask & bit) {
-            ir->seen |= bit;
-            ir->hit[i] = now;
-        } else if (now - ir->hit[i] > ROBOT_IR_JUNCTION_SKEW_MS) {
-            ir->seen &= ~bit;
+    /* Preserve a one-sided flash between motor ticks. Both-black and ADC
+     * faults invalidate it; consumers check its age and manoeuvre phase. */
+    if (mask == 1 || mask == 2) { ir->edge_mask = mask; ir->edge_ms = now; }
+    else if (mask == 3) ir->edge_mask = 0;
+    if (mask == 3) {
+        if (ir->previous_both && now - ir->last_both <= ROBOT_MOTOR_PERIOD_MS) {
+            ir->match = now;
+            ir->matched = true;
         }
+        ir->last_both = now;
     }
-    if (mask && ir->seen == 3) {
-        ir->match = now;
-        ir->matched = true;
-    }
+    ir->previous_both = mask == 3;
     if (now - ir->match >= ROBOT_IR_JUNCTION_HOLD_MS) ir->matched = false;
     return ir->matched;
 }

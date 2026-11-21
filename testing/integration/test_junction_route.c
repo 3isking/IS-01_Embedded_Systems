@@ -119,21 +119,32 @@ static void junction(RobotControl *c, RobotSnapshot *s, RobotWheels *w, uint32_t
 {
     c->route.status = (RobotRouteStatus){'B', action, ROUTE_WAIT};
     s->line.state = ROBOT_LINE_AMBIGUOUS;
-    RobotDecision d = step(c, s, w, t); /* first both-black sample commits */
+    s->line.junction_recent = true;
+    RobotDecision d = step(c, s, w, t); /* first confirmed crossbar commits */
     assert(c->route.status.stage == ROUTE_ENTER && d.mode == ROBOT_JUNCTION);
     assert(d.left_duty > 0 && d.right_duty > 0);
 }
 
-static void test_manoeuvre(uint8_t action)
+static void test_manoeuvre(uint8_t ch, uint8_t action)
 {
     RobotControl c = {.started = true};
     RobotSnapshot s = track();
     RobotWheels w = {.valid = true};
     uint32_t now = UINT32_MAX - 5;
-    junction(&c, &s, &w, now, action);
+    if (ch) {
+        s.line.barcode_char = ch;
+        s.line.barcode_seq = 1;
+        assert(step(&c, &s, &w, now - 10).mode == ROBOT_FOLLOWING);
+    }
+    s.line.state = ROBOT_LINE_AMBIGUOUS;
+    assert(step(&c, &s, &w, now - 2).mode == ROBOT_LINE_WAIT); /* raw only; don't consume the choice */
+    s.line.junction_recent = true;
+    assert(step(&c, &s, &w, now).mode == ROBOT_JUNCTION);
+    assert(c.route.status.stage == ROUTE_ENTER && c.route.status.action == action);
     int32_t mm = ROBOT_ROUTE_ENTRY_MM + (action == ROUTE_FORWARD ? ROBOT_ROUTE_EXIT_MM : 0);
     w.left = encoder_distance_target_counts(mm, LEFT_ENCODER_COUNTS_PER_REV);
     w.right = encoder_distance_target_counts(mm, RIGHT_ENCODER_COUNTS_PER_REV) - 1;
+    s.line.junction_recent = false;
     s.line.state = ROBOT_LINE_FOUND;
     RobotDecision d = step(&c, &s, &w, now += 10);
     assert(c.route.status.stage == ROUTE_ENTER && d.left_duty == 0 && d.right_duty > 0);
@@ -152,43 +163,138 @@ static void test_manoeuvre(uint8_t action)
         assert(c.route.status.stage == ROUTE_TURN);
         int left_dir = action == ROUTE_RIGHT ? 1 : -1;
         assert(d.left_duty == left_dir * ROBOT_ROUTE_TURN_DUTY && d.right_duty == -d.left_duty);
-        int angle = action == ROUTE_AROUND ? 180000 : 90000;
+        /* Present the tape early/late relative to the nominal encoder angle. */
+        int angle = action == ROUTE_AROUND ? (ch ? 165000 : 195000) :
+                    action == ROUTE_LEFT ? (ch ? 75000 : 105000) : 90000;
         w.left += left_dir * encoder_turn_target_counts(angle, LEFT_ENCODER_COUNTS_PER_REV);
         w.right -= left_dir * encoder_turn_target_counts(angle, RIGHT_ENCODER_COUNTS_PER_REV);
+        if (action == ROUTE_LEFT || action == ROUTE_AROUND) {
+            d = step(&c, &s, &w, now += 10);
+            assert(c.route.status.stage == ROUTE_ALIGN_UTURN);
+            assert(d.left_duty == -ROBOT_UTURN_ALIGN_DUTY && d.right_duty == ROBOT_UTURN_ALIGN_DUTY);
+            RobotControl missing_line = c;
+            int search_limit = action == ROUTE_LEFT ? ROBOT_LEFT_ALIGN_LIMIT_MDEG : ROBOT_UTURN_ALIGN_LIMIT_MDEG;
+            RobotWheels limit = {
+                .left = c.route.origin[0] - encoder_turn_target_counts(search_limit, LEFT_ENCODER_COUNTS_PER_REV),
+                .right = c.route.origin[1] + encoder_turn_target_counts(search_limit, RIGHT_ENCODER_COUNTS_PER_REV),
+                .valid = true};
+            both_stopped(step(&missing_line, &s, &limit, now + 10), ROBOT_LINE_WAIT);
+            assert(missing_line.route.status.stage == ROUTE_ABORTED);
+            RobotControl interrupted = c;
+            s.range.state = ROBOT_RANGE_BLOCKED;
+            both_stopped(step(&interrupted, &s, &w, now + 10), ROBOT_OBSTACLE_HOLD);
+            assert(interrupted.route.status.stage == ROUTE_ABORTED);
+            s.range.state = ROBOT_RANGE_CLEAR;
+            /* First GP26 contact must not stop the pivot short. Exercise the
+             * live GP27 trigger and an entire crossing between motor ticks. */
+            s.line.black_mask = s.line.edge_mask = 1;
+            s.line.edge_ms = now + 2;
+            s.line.error = -800;
+            assert(step(&c, &s, &w, now += 10).left_duty == -ROBOT_UTURN_ALIGN_DUTY);
+            s.line.black_mask = ch ? 2 : 0;
+            s.line.edge_mask = 2;
+            s.line.edge_ms = now + 2;
+            s.line.error = ch ? 800 : 0;
+            d = step(&c, &s, &w, now += 10);
+            assert(c.route.status.stage == ROUTE_OVERSHOOT_UTURN);
+            assert(d.left_duty == -ROBOT_UTURN_OVERSHOOT_DUTY && d.right_duty == -d.left_duty);
+            RobotControl jammed = c;
+            both_stopped(step(&jammed, &s, &w, c.route.since + ROBOT_ROUTE_TURN_TIMEOUT_MS), ROBOT_LINE_WAIT);
+            assert(jammed.route.status.stage == ROUTE_ABORTED);
+            w.left -= encoder_turn_target_counts(ROBOT_UTURN_OVERSHOOT_MDEG, LEFT_ENCODER_COUNTS_PER_REV);
+            d = step(&c, &s, &w, now += 10);
+            assert(!d.left_duty && d.right_duty == ROBOT_UTURN_OVERSHOOT_DUTY);
+            w.right += encoder_turn_target_counts(ROBOT_UTURN_OVERSHOOT_MDEG, RIGHT_ENCODER_COUNTS_PER_REV);
+        } else { /* clockwise: nominal 90 degrees on white is not success */
+            d = step(&c, &s, &w, now += 10);
+            assert(c.route.status.stage == ROUTE_ALIGN_UTURN && d.left_duty == ROBOT_UTURN_ALIGN_DUTY && d.right_duty == -d.left_duty);
+            RobotControl missing = c;
+            RobotWheels limit = w;
+            limit.left = c.route.origin[0] + encoder_turn_target_counts(ROBOT_LEFT_ALIGN_LIMIT_MDEG, LEFT_ENCODER_COUNTS_PER_REV);
+            both_stopped(step(&missing, &s, &limit, now + 10), ROBOT_LINE_WAIT);
+            assert(missing.route.status.stage == ROUTE_ABORTED);
+            s.line.black_mask = ch ? 2 : 0; /* GP27 leads, or both passed between motor ticks */
+            s.line.edge_mask = ch ? 2 : 1;
+            s.line.edge_ms = now + 2;
+            s.line.error = ch ? 800 : 0;
+        }
         both_stopped(step(&c, &s, &w, now += 10), ROBOT_JUNCTION);
         assert(c.route.status.stage == ROUTE_SETTLE_EXIT);
-        assert(step(&c, &s, &w, now += ROBOT_ROUTE_SETTLE_MS).mode == ROBOT_FOLLOWING);
-        assert(c.route.status.stage == ROUTE_DONE);
+        s.line.black_mask = 0;
+        s.line.error = 0;
+        s.line.edge_mask = 0; /* no retained tape evidence required after the overshoot */
+        d = step(&c, &s, &w, now += ROBOT_ROUTE_SETTLE_MS);
+        {
+            bool cw = action == ROUTE_RIGHT;
+            assert(c.route.status.stage == (cw ? ROUTE_WIGGLE_LEFT : ROUTE_WIGGLE_RIGHT));
+            assert((cw ? d.right_duty : d.left_duty) == ROBOT_UTURN_WIGGLE_DUTY && !(cw ? d.left_duty : d.right_duty));
+            RobotControl stuck = c;
+            both_stopped(step(&stuck, &s, &w, now + ROBOT_UTURN_WIGGLE_MS), ROBOT_LINE_WAIT);
+            assert(stuck.route.status.stage == ROUTE_ABORTED);
+            if (!ch) {
+                if (cw) w.right += encoder_distance_target_counts(ROBOT_UTURN_WIGGLE_MM, RIGHT_ENCODER_COUNTS_PER_REV);
+                else w.left += encoder_distance_target_counts(ROBOT_UTURN_WIGGLE_MM, LEFT_ENCODER_COUNTS_PER_REV);
+                d = step(&c, &s, &w, now += 10);
+                assert(c.route.status.stage == (cw ? ROUTE_WIGGLE_RIGHT : ROUTE_WIGGLE_LEFT));
+                assert((cw ? d.left_duty : d.right_duty) == ROBOT_UTURN_WIGGLE_DUTY && !(cw ? d.right_duty : d.left_duty));
+                RobotControl no_tape = c;
+                RobotWheels limit = w;
+                if (cw) limit.left += encoder_distance_target_counts(2 * ROBOT_UTURN_WIGGLE_MM, LEFT_ENCODER_COUNTS_PER_REV);
+                else limit.right += encoder_distance_target_counts(2 * ROBOT_UTURN_WIGGLE_MM, RIGHT_ENCODER_COUNTS_PER_REV);
+                both_stopped(step(&no_tape, &s, &limit, now + 10), ROBOT_LINE_WAIT);
+                assert(no_tape.route.status.stage == ROUTE_ABORTED);
+                RobotControl blocked = c;
+                s.range.state = ROBOT_RANGE_BLOCKED;
+                both_stopped(step(&blocked, &s, &w, now + 10), ROBOT_OBSTACLE_HOLD);
+                assert(blocked.route.status.stage == ROUTE_ABORTED);
+                s.range.state = ROBOT_RANGE_CLEAR;
+            }
+            s.line.black_mask = ch ? 1 : 2;
+            s.line.error = ch ? -600 : 600;
+            s.line.junction_recent = true; /* retained crossing must not mask live steering */
+            d = step(&c, &s, &w, now += 10);
+            assert(d.left_duty != d.right_duty);
+            s.line.junction_recent = false;
+            s.line.black_mask = 0;
+            s.line.error = 0;
+        }
+        assert(d.mode == ROBOT_FOLLOWING && c.route.status.stage == ROUTE_DONE);
     }
     s.line.state = ROBOT_LINE_AMBIGUOUS;
+    s.line.junction_recent = true;
     assert(step(&c, &s, &w, now + 100).mode == ROBOT_FOLLOWING); /* no second turn */
     assert(c.route.status.stage == ROUTE_DONE);
+    /* After reacquiring the line, a different junction with no fresh scan
+     * uses the configured fallback, not the instruction already consumed. */
+    s.line.state = ROBOT_LINE_FOUND;
+    s.line.junction_recent = false;
+    step(&c, &s, &w, now + 110);
+    if (action != ROUTE_FORWARD) {
+        s.line.error = 450; /* drift just after leaving the crossbar */
+        d = step(&c, &s, &w, now + 115);
+        assert(d.mode == ROBOT_FOLLOWING && d.left_duty != d.right_duty);
+    }
+    s.line.junction_recent = true;
+    assert(step(&c, &s, &w, now + 120).mode == ROBOT_JUNCTION);
+    assert(c.route.status.stage == ROUTE_ENTER && c.route.status.action == ROBOT_JUNCTION_DEFAULT_ACTION);
 }
 
-static void test_late_scan(uint8_t ch, uint8_t action)
+static void test_detection_tick_scan(uint8_t ch, uint8_t action)
 {
     RobotControl c = {.started = true};
     RobotSnapshot s = track();
     RobotWheels w = {.valid = true};
     assert(junction_route_action(ch) == action);
     s.line.state = ROBOT_LINE_AMBIGUOUS;
+    s.line.junction_recent = true;
     s.line.barcode_char = ch;
     s.line.barcode_seq = 1;
-    assert(step(&c, &s, &w, 1000).mode == ROBOT_FOLLOWING);
-    assert(c.route.status.stage == ROUTE_WAIT);
-    assert(step(&c, &s, &w, 1040).mode == ROBOT_FOLLOWING);
-    assert(c.route.status.stage == ROUTE_WAIT); /* late scan skips this crossing */
-    s.line.state = ROBOT_LINE_FOUND;
-    s.line.error = 700; /* trailing edge doesn't rearm */
-    step(&c, &s, &w, 1050);
-    s.line.state = ROBOT_LINE_AMBIGUOUS;
-    assert(step(&c, &s, &w, 1060).mode == ROBOT_FOLLOWING);
-    assert(c.route.status.stage == ROUTE_WAIT);
-    s.line.state = ROBOT_LINE_FOUND;
-    s.line.error = 0;
-    step(&c, &s, &w, 1070);
-    s.line.state = ROBOT_LINE_AMBIGUOUS;
-    assert(step(&c, &s, &w, 1080).mode == ROBOT_JUNCTION);
+    assert(step(&c, &s, &w, 1000).mode == ROBOT_JUNCTION);
+    assert(c.route.status.stage == ROUTE_ENTER && c.route.status.action == action);
+    ++s.line.barcode_seq;
+    s.line.barcode_char = 'U'; /* cannot replace an instruction once entry starts */
+    assert(step(&c, &s, &w, 1010).mode == ROBOT_JUNCTION);
+    assert(c.route.status.action == action);
 }
 
 static void test_safety(void)
@@ -196,6 +302,13 @@ static void test_safety(void)
     RobotControl c = {.started = true};
     RobotSnapshot s = track();
     RobotWheels w = {.valid = true};
+    RobotControl missing = c;
+    s.line.state = ROBOT_LINE_AMBIGUOUS;
+    s.line.junction_recent = true;
+    both_stopped(step(&missing, &s, NULL, 990), ROBOT_LINE_WAIT);
+    assert(missing.route.status.stage == ROUTE_ABORTED);
+    s.line.state = ROBOT_LINE_FOUND;
+    s.line.junction_recent = false;
     c.route.status = (RobotRouteStatus){'B', ROUTE_LEFT, ROUTE_WAIT};
     s.line.error = -1000;
     RobotDecision approach = step(&c, &s, &w, 1000);
@@ -244,8 +357,11 @@ int main(void)
 #undef ROBOT_BARCODE_ROUTE
         {0, ROUTE_NONE},
     };
-    for (unsigned i = 0; routes[i].ch; ++i) test_late_scan(routes[i].ch, routes[i].action);
-    for (unsigned action = ROUTE_LEFT; action <= ROUTE_FORWARD; ++action) test_manoeuvre(action);
+    for (unsigned i = 0; routes[i].ch; ++i) {
+        test_detection_tick_scan(routes[i].ch, routes[i].action);
+        test_manoeuvre(routes[i].ch, routes[i].action);
+    }
+    test_manoeuvre(0, ROBOT_JUNCTION_DEFAULT_ACTION);
     test_safety();
     puts("Barcode junction route tests passed.");
 }

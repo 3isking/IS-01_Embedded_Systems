@@ -74,22 +74,60 @@ terrain_task (18, any)   ─┘          ▲    stop flag + tk_wup_tsk ──┘
 GP26/GP27 straddle the tape; GP28 is barcode-only. Before applying a new
 steering correction, the robot holds its heading for up to
 `ROBOT_IR_JUNCTION_OBSERVE_MS` (150 ms), even on a weak edge and with no
-queued instruction. The timer doesn't restart when the edge switches sides.
-If no junction appears, normal steering takes over at the end of the window.
+queued instruction. If that weak graze uses up the window before the first
+sensor actually reaches black, `ROBOT_IR_FIRST_BLACK_GRACE_MS` leaves at least
+30 ms of straight driving from that first black hit. The windows overlap;
+remaining on black or swapping sides does not keep extending the delay.
+Confirmed junctions take priority on the next motor tick without waiting for
+the grace to expire. Otherwise normal steering takes over.
 
 The IR task checks whether both sensors reach `ROBOT_IR_JUNCTION_LEVEL`
-(30% of each sensor's white-to-black span) within `ROBOT_IR_JUNCTION_SKEW_MS`
-(60 ms) of each other. It retains a match for 40 ms so the motor loop can see it
-between samples. By default (`ROBOT_JUNCTION_STOP_ONLY=1`), the first match
-starts one straight encoder-measured advance of `ROBOT_ROUTE_ENTRY_MM` (70 mm),
-then both wheels stay stopped until reset. A continuing match does not extend
-the move; clearing the marking does not cancel it. No route or turn is executed.
+(30% of each sensor's white-to-black span) together on two consecutive IR
+samples (nominally 2 ms apart). Separate left/right hits and a single both-black
+flash do not authorize junction entry. It retains a confirmed match for 40 ms so the motor loop can see it
+between samples. Normal drive enters each junction by `ROBOT_ROUTE_ENTRY_MM`
+(70 mm), then executes the queued instruction. With no instruction, it uses
+`ROBOT_JUNCTION_DEFAULT_ACTION` in `app_program/robot_config.h`, currently
+`ROUTE_RIGHT` for repeated 90° right turns. Set it to `ROUTE_LEFT`, `ROUTE_AROUND`
+(U-turn), or `ROUTE_FORWARD` and rebuild to change the fallback. Queued instructions
+still override it for one junction. Left/right pivot 90°; straight adds `ROBOT_ROUTE_EXIT_MM`
+(30 mm) to the entry without pivoting. After success the robot resumes following.
+Set `ROBOT_JUNCTION_STOP_ONLY=1` to restore the previous entry-and-hold behaviour.
 Without valid wheel feedback the robot stops rather than guessing the distance.
 The default build uses the stored GP26/GP27 white and black ADC values at
 boot; no GP20 presses or serial session are needed. Start on the approach
-with the line between the sensors. Once stopped, duty stays at 0/0 even if
-the sensors subsequently see white. Tune `ROBOT_ROUTE_ENTRY_MM` to place the
+with the line between the sensors. Tune `ROBOT_ROUTE_ENTRY_MM` to place the
 wheel axle at the crossbar centre, accounting for coasting at the approach speed.
+
+Left turns and U-turns (whether configured as the fallback or instructed) start
+at 24% nominal pivot duty, then sweep at 18% for the exit tape. A left turn
+starts scanning at an estimated 55° and stops searching at 125°; a U-turn
+starts at 145° to clear the side branches and stops searching at 215°.
+The IR task remembers the side and time of a tape edge between motor ticks.
+During the leftward pivot, GP26 (left) normally crosses first. Instead of
+braking at first contact, the robot sweeps until the tape clears a sensor or
+GP27 (right) sees it. Blank floor without a recent edge does not qualify.
+It continues in the same direction for an estimated 4° at 15% duty
+(`ROBOT_UTURN_OVERSHOOT_MDEG`), capped by the existing search angle and
+timeout. It then settles without reverse trim. In normal drive the robot
+makes a short forward wiggle without first needing a centred reading:
+right arc (left wheel up to 16 mm), then left arc (right wheel up to 32 mm),
+with the inner wheel unpowered. The first live one-sided black reading with a
+steering error hands control directly to the follower, without its usual 150 ms
+observation delay. Blank floor is not success: if neither arc finds tape, or
+1.8 s elapses across both legs, the robot stops. Tune `ROBOT_UTURN_WIGGLE_MM`,
+`ROBOT_UTURN_WIGGLE_DUTY` and `ROBOT_UTURN_WIGGLE_MS` in `robot_config.h`.
+The one-shot IR test still ends at rest without the wiggle. If either wheel reaches its search limit without seeing tape, the
+turn times out, or sensor/obstacle protection interrupts it, the robot stops
+rather than following blindly. Tune `ROBOT_UTURN_ALIGN_START_MDEG`,
+`ROBOT_UTURN_ALIGN_LIMIT_MDEG` and `ROBOT_UTURN_ALIGN_DUTY` in `robot_config.h`.
+
+Right turns use the same 55°–125° IR search window as left turns, but **cut
+pivot power on the first fresh one-sided edge**. A recent flash during this
+sweep also counts if the tape passed between motor ticks. There is no extra
+powered overshoot. After settling, normal drive arcs left first (right wheel up
+to 16 mm), then right (left wheel up to 32 mm), with the same live-edge handoff
+and shared timeout as the leftward pivots.
 
 Two sensors cannot distinguish a crossroads from every wide bend or infer
 which exits exist. Use a marker wide enough to cover both GP26 and GP27 at
@@ -97,8 +135,7 @@ once, and a real branch in the test direction.
 
 ### First junction only (no barcode or dashboard)
 
-For route/turn tests rather than the detection-only stop, set
-`ROBOT_JUNCTION_STOP_ONLY` to 0 in `app_program/robot_config.h` and rebuild.
+The one-shot IR turn test is separate from normal route following.
 Run `make -C build_make IR_JUNCTION=around -j8` to produce `*_ir_around.uf2`.
 It follows the line to the first junction, drives the axle onto it, pivots
 180°, and stops until reset. `IR_JUNCTION=left` or `right` builds a 90° test
@@ -236,8 +273,9 @@ barcode below the sensor at the right height. Confirmed scans also log
 do not trigger instructions.
 
 The first mapped scan waits for the next new junction (both GP26 and GP27 on
-black); a single-sensor edge is not a junction. If the scan completes while
-already on a crossing it applies to the following one. The robot drives onto
+black); a single-sensor edge is not a junction. A scan completed on the
+detection tick can select that junction. Later scans during entry or turning
+cannot change the committed action and are ignored. The robot drives onto
 the crossing before a 90° turn, 180° U-turn, or straight exit, and uses the
 instruction once. Place the barcode and its entire quiet margin before the
 junction, in GP28's path only. Allow enough space to turn on the selected

@@ -16,6 +16,9 @@ _Static_assert(ROBOT_STEER_DIRECTION == 1 || ROBOT_STEER_DIRECTION == -1,
                "ROBOT_STEER_DIRECTION must be +1 or -1");
 _Static_assert(ROBOT_MIN_MOVING_DUTY > 0 && ROBOT_MIN_MOVING_DUTY <= ROBOT_BASE_DUTY,
                "Base duty must be able to move a wheel");
+_Static_assert(ROBOT_IR_FIRST_BLACK_GRACE_MS > 0 &&
+               ROBOT_IR_FIRST_BLACK_GRACE_MS <= ROBOT_IR_JUNCTION_OBSERVE_MS,
+               "First-black grace must fit in the observation window");
 _Static_assert(ROBOT_IR_JUNCTION_LEVEL > 150 && ROBOT_IR_JUNCTION_LEVEL <= 1000,
                "Junction threshold must be above the steering deadband");
 
@@ -93,8 +96,10 @@ RobotDecision robot_control_with_wheels(RobotControl *c, const RobotSnapshot *s,
     bool range_valid = range_fresh && range_ok;
     bool range_blocked = range_ok && s->range.state == ROBOT_RANGE_BLOCKED;
     bool line_valid = line_fresh && s->line.state == ROBOT_LINE_FOUND;
-    bool junction_seen = line_fresh && (s->line.state == ROBOT_LINE_AMBIGUOUS ||
-                                        (line_valid && s->line.junction_recent));
+    bool line_both_black = line_fresh && s->line.state == ROBOT_LINE_AMBIGUOUS;
+    /* A raw both-black snapshot alone is not confirmation. Only the IR task
+     * sees consecutive ADC samples (a motor tick may reuse the same one). */
+    bool junction_seen = (line_valid || line_both_black) && s->line.junction_recent;
 
     if (c->latched) {
         /* Only sensor faults may auto-recover. Publishers withdraw their
@@ -166,7 +171,6 @@ RobotDecision robot_control_with_wheels(RobotControl *c, const RobotSnapshot *s,
         s->terrain.height_mm >= ROBOT_MAX_HUMP_MM)
         c->latched |= ROBOT_FAULT_TERRAIN;
 #endif
-    bool line_both_black = line_fresh && s->line.state == ROBOT_LINE_AMBIGUOUS;
     if (!line_valid && !line_both_black) {
         if (!c->lost_pending) { c->lost_pending = true; c->lost_since = now; }
         if (now - c->lost_since >= ROBOT_LINE_LOSS_MS) c->latched |= ROBOT_FAULT_LINE;
@@ -211,7 +215,10 @@ RobotDecision robot_control_with_wheels(RobotControl *c, const RobotSnapshot *s,
     c->obstacle = false;
     /* A fast IR match takes priority over a steering correction, even if
      * the current raw sample has already cleared the marker. */
-    if (line_valid && !junction_seen && s->line.error == 0) c->crossing_pending = false;
+    /* White while entering or pivoting isn't a new approach. Rearm only
+     * after the manoeuvre, on a centred sample clear of the old crossbar. */
+    if (!junction_route_active(&c->route) && line_valid && !junction_seen && s->line.error == 0)
+        c->crossing_pending = false;
     bool new_junction = junction_seen && !c->crossing_pending;
     if (new_junction) {
         c->junction_probe = false;
@@ -225,7 +232,12 @@ RobotDecision robot_control_with_wheels(RobotControl *c, const RobotSnapshot *s,
 #endif
     int16_t prev_error = c->last_error;
     int steer_error = s->line.error;
-    if (junction_seen) {
+    /* On wiggle handoff use the live return-line edge, even if the fast IR
+     * task still retains a two-sensor match from crossing the same tape. */
+    bool return_edge = c->crossing_pending && c->route.status.stage == ROUTE_DONE &&
+        junction_uses_ir_snap(c->route.status.action) && now - c->crossing_since < ROBOT_IR_JUNCTION_HOLD_MS &&
+        line_valid && (s->line.black_mask == 1 || s->line.black_mask == 2) && steer_error;
+    if (junction_seen && !return_edge) {
         /* A crossbar often reaches one sensor first. Never carry that brief
          * turn into both-black: prefer straight through the junction. Bound
          * blind travel on a wide marking and require it to clear to retry. */
@@ -245,11 +257,27 @@ RobotDecision robot_control_with_wheels(RobotControl *c, const RobotSnapshot *s,
     int signed_steer = steer_error * ROBOT_STEER_DIRECTION;
     int mag = signed_steer < 0 ? -signed_steer : signed_steer;
     if (!c->crossing_pending) {
-        /* Start on the first steering error, even a weak one. A continued
-         * edge or a sign change cannot extend this observation window. */
         if (!c->junction_probe && mag) {
             c->junction_probe = true;
             c->junction_probe_since = now;
+            c->probe_saw_black = false;
+        }
+        if (!mag) c->probe_saw_black = false;
+        else if (!c->probe_saw_black && (s->line.black_mask == 1 || s->line.black_mask == 2)) {
+            /* A weak graze can use up the observation window before either IR
+             * reaches black. Leave at least one short grace at that threshold;
+             * a persistent edge or a side swap must not restart the clock. */
+            uint32_t max_elapsed = ROBOT_IR_JUNCTION_OBSERVE_MS - ROBOT_IR_FIRST_BLACK_GRACE_MS;
+            if (now - c->junction_probe_since > max_elapsed)
+                c->junction_probe_since = now - max_elapsed;
+            c->probe_saw_black = true;
+        }
+        /* Just reacquired the return line: correct the first drift now rather
+         * than running straight through it for the junction observation time. */
+        if (mag && c->route.status.stage == ROUTE_DONE && junction_uses_ir_snap(c->route.status.action) &&
+            now - c->crossing_since < ROBOT_IR_JUNCTION_OBSERVE_MS) {
+            c->junction_probe = true;
+            c->junction_probe_since = now - ROBOT_IR_JUNCTION_OBSERVE_MS;
         }
         if (c->junction_probe && now - c->junction_probe_since < ROBOT_IR_JUNCTION_OBSERVE_MS) {
             c->turn_ticks = 0;

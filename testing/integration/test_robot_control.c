@@ -273,16 +273,19 @@ int main(void)
     c = started();
     s = healthy(3000);
     s.line.state = ROBOT_LINE_AMBIGUOUS;
+    s.line.junction_recent = true;
     d = step(&c, &s, 3000);
     assert_junction_stop(d);
     assert_junction_stop(step(&c, &s, 3000 + ROBOT_CROSSING_MAX_MS + 10));
     c = started();
     s.line.state = ROBOT_LINE_FOUND;
+    s.line.junction_recent = false;
     s.line.error = -1000; /* left sensor enters curve first */
     d = settled_edge(&c, &s, 3500);
     assert(d.mode == ROBOT_FOLLOWING &&
            (ROBOT_STEER_DIRECTION > 0 ? d.left_duty < d.right_duty : d.left_duty > d.right_duty));
-    s.line.state = ROBOT_LINE_AMBIGUOUS; /* crossbar after one-sided entry */
+    s.line.state = ROBOT_LINE_AMBIGUOUS; /* confirmed crossbar after one-sided entry */
+    s.line.junction_recent = true;
     d = step(&c, &s, 3510);
     assert_junction_stop(d);
     assert(c.last_error == 0 && c.turn_ticks == 0);
@@ -294,6 +297,7 @@ int main(void)
     c = started();
     s = healthy(4000);
     s.line.state = ROBOT_LINE_AMBIGUOUS;
+    s.line.junction_recent = true;
     step(&c, &s, 4000);
     s.line.state = ROBOT_LINE_FOUND;
     s.range.state = ROBOT_RANGE_BLOCKED;
@@ -341,6 +345,7 @@ int main(void)
             c = started();
             s = healthy(3000);
             s.line.state = state;
+            s.line.junction_recent = pattern == 3; /* steady sensor pattern */
             s.line.error = error;
             d = pattern == 1 || pattern == 2 ? settled_edge(&c, &s, 3000) : step(&c, &s, 3000);
             if (pattern == 0)

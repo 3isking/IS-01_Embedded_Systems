@@ -6,16 +6,19 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/robot-tests.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 bash "$root/tools/test_barcode.sh"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
-    -DROBOT_STRAIGHT_TEST=0 -DROBOT_ULTRASONIC_STOP_ENABLE=1 \
+    -DROBOT_JUNCTION_STOP_ONLY=1 -DROBOT_STRAIGHT_TEST=0 -DROBOT_ULTRASONIC_STOP_ENABLE=1 \
     "$root/testing/integration/test_robot_control.c" \
     "$root/app_program/robot_control.c" -o "$work/test_robot"
 "$work/test_robot"
-"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
-    -DROBOT_JUNCTION_STOP_ONLY=0 -DROBOT_BARCODE_ROUTE_ENABLE=1 -DROBOT_ENCODER_FEEDBACK_ENABLE=1 \
-    -DROBOT_STRAIGHT_TEST=0 -DROBOT_ULTRASONIC_STOP_ENABLE=1 \
-    "$root/testing/integration/test_junction_route.c" \
-    "$root/app_program/robot_control.c" -o "$work/test_junction_route"
-"$work/test_junction_route"
+# Cover the configured normal build and the U-turn fallback's second wiggle arc.
+for flags in '' '-DROBOT_JUNCTION_DEFAULT_ACTION=ROUTE_AROUND'; do
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" ${flags:+"$flags"} \
+        -DROBOT_BARCODE_ROUTE_ENABLE=1 -DROBOT_ENCODER_FEEDBACK_ENABLE=1 \
+        -DROBOT_STRAIGHT_TEST=0 -DROBOT_ULTRASONIC_STOP_ENABLE=1 \
+        "$root/testing/integration/test_junction_route.c" \
+        "$root/app_program/robot_control.c" -o "$work/test_junction_route"
+    "$work/test_junction_route"
+done
 for direction in 1 2 3; do
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
         -DROBOT_JUNCTION_STOP_ONLY=0 -DAPP_IR_JUNCTION="$direction" "$root/testing/integration/test_ir_junction.c" \

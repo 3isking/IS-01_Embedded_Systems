@@ -227,7 +227,9 @@ const MODES = ["INITIALISING", "DISARMED", "FOLLOWING", "LINE WAIT", "OBSTACLE H
 const ROUTE_ACTION = { LEFT: "Turn left", RIGHT: "Turn right", AROUND: "U-turn", FORWARD: "Continue forward" };
 const ROUTE_CODE = [null, "LEFT", "RIGHT", "AROUND", "FORWARD"];
 const ROUTE_STAGE = ["Idle", "Waiting for the next junction", "Moving onto the junction",
-  "Settling before the turn", "Turning", "Settling after the turn", "Completed", "Aborted — reset required"];
+  "Settling before the turn", "Turning", "Settling after the turn", "Completed", "Aborted — reset required",
+  "Scanning for the selected exit line", "Finding tape: right arc", "Finding tape: left arc",
+  "Exit tape detected: small overshoot"];
 const LINE = ["INIT", "FOUND", "LOST", "JUNCTION", "FAULT"];
 const RANGE = ["INIT", "CLEAR", "BLOCKED", "FAULT"];
 const HUMP = ["CALIBRATING", "LEVEL", "ASCENDING", "CREST", "DESCENDING", "COMPLETE", "INVALID", "RAW"];
@@ -347,7 +349,7 @@ function render() {
   const [last, char, action, stage] = liveRoute || [];
   $("routeLive").textContent = !liveRoute ? "No route status from this firmware." :
     `Robot scan: ${last ? routeLabel(String.fromCharCode(last)) : "none"} · ` +
-    (action ? `${s.ctl.ir_test ? "IR test" : char ? routeLabel(String.fromCharCode(char)) : "Manual"} → ${ROUTE_ACTION[ROUTE_CODE[action]]} · ` : "") +
+    (action ? `${s.ctl.ir_test ? "IR test" : char ? routeLabel(String.fromCharCode(char)) : "Junction"} → ${ROUTE_ACTION[ROUTE_CODE[action]]} · ` : "") +
     (ROUTE_STAGE[stage] || "Unknown state");
   updateManualTest();
   verdict();

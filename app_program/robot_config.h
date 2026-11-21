@@ -95,7 +95,12 @@
 #error "One-shot IR junction test requires normal motor/sensor tasks, encoders and obstacle stops"
 #endif
 #define ROBOT_BARCODE_ROUTE_AVAILABLE (ROBOT_BARCODE_ROUTE_ENABLE && ROBOT_JUNCTION_READY && !APP_IR_JUNCTION)
-#define ROBOT_JUNCTION_AVAILABLE (ROBOT_BARCODE_ROUTE_AVAILABLE || APP_IR_JUNCTION)
+/* No instruction queued: choose ROUTE_LEFT, ROUTE_RIGHT, ROUTE_AROUND (U-turn)
+ * or ROUTE_FORWARD. This fallback does not require a barcode reader. */
+#ifndef ROBOT_JUNCTION_DEFAULT_ACTION
+#define ROBOT_JUNCTION_DEFAULT_ACTION ROUTE_RIGHT
+#endif
+#define ROBOT_JUNCTION_AVAILABLE ROBOT_JUNCTION_READY
 /* Explicit JUNCTION_TEST=1 build. Keep every route/drive safety gate. */
 #ifndef APP_JUNCTION_TEST
 #define APP_JUNCTION_TEST 0
@@ -111,7 +116,20 @@
  * robot before track tests. FORWARD travels extra to clear the marking. */
 #define ROBOT_ROUTE_ENTRY_MM 70
 #define ROBOT_ROUTE_EXIT_MM 30
-#define ROBOT_ROUTE_TURN_DUTY 18
+#define ROBOT_ROUTE_TURN_DUTY 24 /* junction pivots only, percent PWM */
+/* Coarse pivot clears the incoming tape before IR looks for the chosen branch.
+ * Left and U-turn share sweep duty, overshoot and wiggle; only the window differs. */
+#define ROBOT_LEFT_ALIGN_START_MDEG 55000
+#define ROBOT_LEFT_ALIGN_LIMIT_MDEG 125000
+#define ROBOT_UTURN_ALIGN_START_MDEG 145000
+#define ROBOT_UTURN_ALIGN_LIMIT_MDEG 215000
+#define ROBOT_UTURN_ALIGN_DUTY 18 /* keep the tape sweep slower than the coarse pivot */
+#define ROBOT_UTURN_OVERSHOOT_MDEG 4000 /* once per IR return-line detection; encoder estimate */
+#define ROBOT_UTURN_OVERSHOOT_DUTY 15 /* creep in the original pivot direction */
+/* Forward arcs after alignment: outer wheel travel, not chassis distance. */
+#define ROBOT_UTURN_WIGGLE_MM 16   /* right, then twice this distance left across centre */
+#define ROBOT_UTURN_WIGGLE_DUTY 16
+#define ROBOT_UTURN_WIGGLE_MS 1800u /* total deadline for both arcs together */
 #define ROBOT_ROUTE_ENTRY_TIMEOUT_MS 6000u
 #define ROBOT_ROUTE_TURN_TIMEOUT_MS 10000u
 #define ROBOT_ROUTE_SETTLE_MS 120u
@@ -131,12 +149,12 @@
 #define ROBOT_SHARP_ERROR 300 /* engage tight pivot at 30% differential, not 60% */
 #define ROBOT_IR_JUNCTION_LEVEL 300 /* each steering sensor >= 30% of its white-to-black span */
 #define ROBOT_IR_JUNCTION_OBSERVE_MS 150u /* give a new steering correction time to resolve */
-#define ROBOT_IR_JUNCTION_SKEW_MS 60u /* max time between the two sensors seeing black */
+#define ROBOT_IR_FIRST_BLACK_GRACE_MS 30u /* minimum straight time from the first actual black sensor */
 #define ROBOT_IR_JUNCTION_HOLD_MS 40u /* retain brief matches beyond a 30 ms motor gap */
-/* Advance ROBOT_ROUTE_ENTRY_MM into the first junction, then hold until reset.
- * Set 0 to run the route/turn profiles. */
+/* Normal drive executes the queued instruction, or a U-turn if none. Set 1
+ * to retain the entry-and-hold profile. Do not pivot in open-loop builds. */
 #ifndef ROBOT_JUNCTION_STOP_ONLY
-#define ROBOT_JUNCTION_STOP_ONLY 1
+#define ROBOT_JUNCTION_STOP_ONLY (!ROBOT_JUNCTION_READY)
 #endif
 #define ROBOT_CROSSING_MAX_MS 250u /* route mode only: cap for an uncommanded crossing */
 #define ROBOT_SHARP_INNER_DUTY 0 /* inner wheel 0% on steep bend for tight pivot */
@@ -206,7 +224,7 @@
  * Echo MUST be level-shifted to <=3.3 V. Servo/encoders are reserved, not driven. */
 /* Legacy pin names: GP28 is barcode-only. GP26 is LEFT of the steering
  * line, GP27 is RIGHT. Both white -> forward; either black -> turn toward
- * that sensor; both black -> measured forward entry, then hold by default.
+ * that sensor; both black -> measured entry and selected route (see ROBOT_JUNCTION_DEFAULT_ACTION).
  * Both-white cannot detect a lost line. */
 #define ROBOT_LINE_LEFT_PIN 26
 #define ROBOT_LINE_CENTRE_PIN 27

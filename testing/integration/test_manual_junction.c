@@ -64,13 +64,17 @@ static void test_policy(void)
     assert(c.route.status.stage == ROUTE_IDLE && c.route.manual_result == MANUAL_CLEARED);
 
     s.line.state = ROBOT_LINE_AMBIGUOUS;
-    d = send(&c, &s, 1040, 4, ROUTE_LEFT, true);
-    assert(d.mode == ROBOT_FOLLOWING && c.route.status.stage == ROUTE_IDLE &&
-           c.route.manual_result == MANUAL_REJECTED);
+    s.line.junction_recent = true;
+    d = send(&c, &s, 1040, 4, ROUTE_RIGHT, true);
+    assert(d.mode == ROBOT_JUNCTION && c.route.status.stage == ROUTE_ENTER &&
+           c.route.status.action == ROBOT_JUNCTION_DEFAULT_ACTION && c.route.manual_result == MANUAL_REJECTED);
+    c = (RobotControl){.started = true}; /* separate approach with an explicit instruction */
     s.line.state = ROBOT_LINE_FOUND;
+    s.line.junction_recent = false;
     advance(&c, &s, 1050, true);
     send(&c, &s, 1150, 5, ROUTE_LEFT, true);
     s.line.state = ROBOT_LINE_AMBIGUOUS;
+    s.line.junction_recent = true;
     uint32_t confirmed = 1160;
     d = advance(&c, &s, confirmed, true);
     assert(d.mode == ROBOT_JUNCTION && c.route.status.stage == ROUTE_ENTER);

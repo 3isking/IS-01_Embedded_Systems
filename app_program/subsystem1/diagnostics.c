@@ -93,7 +93,8 @@ static void print_record(const RobotDiagnostic *r)
     }
     case DIAG_JUNCTION_PHASE: {
         static const char *const stage[] = {"IDLE", "WAIT", "DETECTED: ENTER", "SETTLE BEFORE TURN",
-                                             "TURNING", "SETTLE AFTER TURN", "DONE", "ABORTED"};
+                                             "TURNING", "SETTLE AFTER TURN", "DONE", "ABORTED", "SCAN FOR EXIT TAPE",
+                                             "FIND LINE: WIGGLE RIGHT", "FIND LINE: WIGGLE LEFT", "IR LINE: SMALL OVERSHOOT"};
         const char *name = v[0] >= 0 && (unsigned)v[0] < sizeof(stage) / sizeof(*stage) ? stage[v[0]] : "?";
         tm_printf((UB*)"JUNCTION: %s action=%u mode=%u duty=%d/%d enc=%u\n",
                   name, (UW)v[1], (UW)v[2], v[3], v[4], (UW)v[5]);
