@@ -99,8 +99,9 @@ typedef struct {
 } RobotRoute;
 
 typedef struct {
-    uint32_t ready_since, lost_since, crossing_since;
+    uint32_t ready_since, lost_since, crossing_since, junction_probe_since;
     bool crossing_pending; /* one crossing until steering sensors centre again */
+    bool junction_probe; /* already observing this one-sided edge */
     uint32_t recovery_since, recovery_checked, recovery_range_timestamp;
     uint8_t recovery_samples;
     bool recovery_pending;

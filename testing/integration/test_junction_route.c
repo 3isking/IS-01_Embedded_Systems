@@ -198,7 +198,8 @@ static void test_safety(void)
     RobotWheels w = {.valid = true};
     c.route.status = (RobotRouteStatus){'B', ROUTE_LEFT, ROUTE_WAIT};
     s.line.error = -1000;
-    assert(step(&c, &s, &w, 1000).mode == ROBOT_FOLLOWING);
+    RobotDecision approach = step(&c, &s, &w, 1000);
+    assert(approach.mode == ROBOT_FOLLOWING && approach.left_duty == approach.right_duty);
     assert(!c.crossing_pending && c.route.status.stage == ROUTE_WAIT); /* single edge */
     s.line.error = 0;
     s.range.state = ROBOT_RANGE_BLOCKED;

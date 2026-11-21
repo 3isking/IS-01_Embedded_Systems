@@ -71,14 +71,18 @@ terrain_task (18, any)   ─┘          ▲    stop flag + tk_wup_tsk ──┘
 
 ## Steering and crossroads tuning
 
-GP26/GP27 straddle the tape; GP28 is barcode-only. A one-sided edge steers
-immediately. When both steering sensors reach `ROBOT_IR_JUNCTION_LEVEL`
-(60% calibrated black), the current motor tick commits the pending junction
-choice. A centred sample rearms detection; a one-sided trailing edge doesn't
-rearm it. Without a choice, the robot travels straight on both-black for at
-most `ROBOT_CROSSING_MAX_MS`. Startup and fault recovery still require FOUND.
-There is no decision timer. The stop to let the wheels settle before reversing
-is part of the manoeuvre, not a wait to choose a direction.
+GP26/GP27 straddle the tape; GP28 is barcode-only. When both steering
+sensors reach `ROBOT_IR_JUNCTION_LEVEL` (45% calibrated black), the current
+motor tick commits the junction choice. While looking for a junction, a
+strong one-sided edge keeps the robot straight for up to
+`ROBOT_IR_JUNCTION_OBSERVE_MS` (120 ms), giving the other sensor time to reach
+the tape. This window never delays a both-black decision, does not restart on
+an edge that switches sides, and does not apply during ordinary following
+without a pending choice. A centred sample rearms detection; a one-sided
+trailing edge doesn't. Without a choice, the robot travels straight on
+both-black for at most `ROBOT_CROSSING_MAX_MS`. Startup and fault recovery
+still require FOUND. The stop to let the wheels settle before reversing is
+part of the manoeuvre, not a wait to choose a direction.
 
 Two sensors cannot distinguish a crossroads from every wide bend or infer
 which exits exist. Use a marker wide enough to cover both GP26 and GP27 at
@@ -92,7 +96,10 @@ commits at the first both-black junction, drives the axle onto it, turns 90°,
 and stops until reset. Barcode instructions, MQTT commands, automatic obstacle
 bypass, and automatic fault reboot are not part of this test. Verify the
 `S5_BENCH` ultrasonic pins and `ROBOT_ROUTE_ENTRY_MM` before flashing, and
-start on a clear approach, not on the junction.
+start on a clear approach, not on the junction. If the status reaches
+**Moving onto the junction** but the axle passes the pivot point before the
+turn, measure the travel needed from detection to the junction centre and
+adjust `ROBOT_ROUTE_ENTRY_MM`, not the detection delay.
 
 ## Bring-up checklist (do in order)
 

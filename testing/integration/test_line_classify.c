@@ -20,7 +20,8 @@ static uint8_t reference(const uint16_t raw[3], const uint16_t white[3],
         if (value[i] < 0) value[i] = 0;
         if (value[i] > 1000) value[i] = 1000;
     }
-    if (value[0] >= 600 && value[1] >= 600) return ROBOT_LINE_AMBIGUOUS;
+    if (value[0] >= ROBOT_IR_JUNCTION_LEVEL && value[1] >= ROBOT_IR_JUNCTION_LEVEL)
+        return ROBOT_LINE_AMBIGUOUS;
     *error = (int16_t)((value[1] >= 150 ? value[1] : 0) -
                        (value[0] >= 150 ? value[0] : 0));
     return ROBOT_LINE_FOUND;

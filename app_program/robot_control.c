@@ -180,7 +180,7 @@ RobotDecision robot_control_with_wheels(RobotControl *c, const RobotSnapshot *s,
         return stopped(ROBOT_OBSTACLE_HOLD, 0);
     }
     c->obstacle = false;
-    /* Classify on this motor tick, with no confirmation or steering timer.
+    /* Commit on the first both-black motor tick, even during observation.
      * Rearm on a centred sample, not on a trailing single-sensor edge. */
     if (line_valid && s->line.error == 0) c->crossing_pending = false;
     bool new_junction = line_both_black && !c->crossing_pending;
@@ -214,6 +214,21 @@ RobotDecision robot_control_with_wheels(RobotControl *c, const RobotSnapshot *s,
         c->turn_ticks = 0;
     int signed_steer = steer_error * ROBOT_STEER_DIRECTION;
     int mag = signed_steer < 0 ? -signed_steer : signed_steer;
+#if ROBOT_JUNCTION_AVAILABLE
+    bool watch_junction = !c->crossing_pending && wheels && wheels->valid &&
+        (c->route.status.stage == ROUTE_WAIT || (APP_IR_JUNCTION && c->route.status.stage == ROUTE_IDLE));
+    if (!watch_junction || mag == 0) c->junction_probe = false;
+    if (watch_junction && !c->junction_probe && mag >= ROBOT_IR_JUNCTION_LEVEL) {
+        c->junction_probe = true;
+        c->junction_probe_since = now;
+    }
+    /* A skewed approach can hit one sensor first. Hold heading briefly, but
+     * don't repeatedly extend the window if an edge persists or swaps sides. */
+    if (c->junction_probe && now - c->junction_probe_since < ROBOT_IR_JUNCTION_OBSERVE_MS) {
+        c->turn_ticks = 0;
+        return (RobotDecision){ROBOT_BASE_DUTY, ROBOT_BASE_DUTY, ROBOT_FOLLOWING, 0};
+    }
+#endif
     if (mag == 0) {
         c->turn_ticks = 0;
         return (RobotDecision){ROBOT_BASE_DUTY, ROBOT_BASE_DUTY, ROBOT_FOLLOWING, 0};

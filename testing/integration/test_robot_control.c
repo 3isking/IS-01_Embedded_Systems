@@ -336,7 +336,7 @@ int main(void)
                (ROBOT_MIN_IR_CONTRAST <= 100 ? ROBOT_LINE_FOUND : ROBOT_LINE_FAULT));
     }
     /* 15% white deadband -> straight; partial edge -> proportional forward arc;
-     * >=60% on both steering sensors -> ambiguous stop. */
+     * junction threshold on both steering sensors -> crossing. */
     uint16_t deadband[3] = {874, 500, 0}; /* 374/2500 = 14.9% */
     assert(robot_line_classify(deadband, white, black, &error) == ROBOT_LINE_FOUND && error == 0);
     uint16_t graze_left[3] = {1750, 500, 0}; /* 50% contrast -> -500 */
@@ -371,8 +371,11 @@ int main(void)
     s.line.error = 0;
     d = step(&c, &s, 3020);
     assert(d.left_duty == ROBOT_BASE_DUTY && d.right_duty == ROBOT_BASE_DUTY);
-    uint16_t both_black_edge[3] = {2000, 2000, 0}; /* 60% on both -> crossing */
+    uint16_t onset = 500 + (2500 * ROBOT_IR_JUNCTION_LEVEL + 999) / 1000;
+    uint16_t both_black_edge[3] = {onset, onset, 0};
     assert(robot_line_classify(both_black_edge, white, black, &error) == ROBOT_LINE_AMBIGUOUS);
+    --both_black_edge[1];
+    assert(robot_line_classify(both_black_edge, white, black, &error) == ROBOT_LINE_FOUND);
     uint16_t inverted_white[3] = {3000, 3000, 0}, inverted_black[3] = {500, 500, 0};
     uint16_t inverted_left[3] = {500, 3000, 0};
     assert(robot_line_classify(inverted_left, inverted_white, inverted_black, &error)
