@@ -101,6 +101,7 @@ typedef struct {
 
 typedef struct {
     uint32_t ready_since, lost_since, crossing_since, junction_probe_since;
+    bool junction_hold; /* first junction claimed: measured entry, then hold until reset */
     bool crossing_pending; /* one crossing until steering sensors centre again */
     bool junction_probe; /* already observing this one-sided edge */
     uint32_t recovery_since, recovery_checked, recovery_range_timestamp;

@@ -78,13 +78,18 @@ queued instruction. The timer doesn't restart when the edge switches sides.
 If no junction appears, normal steering takes over at the end of the window.
 
 The IR task checks whether both sensors reach `ROBOT_IR_JUNCTION_LEVEL`
-(45% calibrated black) within `ROBOT_IR_JUNCTION_SKEW_MS` (60 ms) of each
-other. It holds a short detection for 25 ms so the motor loop can see it
-between samples. The junction manoeuvre takes priority immediately; it does
-not wait out the 150 ms. A centred sample after the match clears rearms
-junction detection; a single trailing edge does not. Without a choice, the
-robot crosses straight. Handoff from a completed turn or obstacle bypass
-can steer onto the line immediately. Safety and motor-settling checks still apply.
+(30% of each sensor's white-to-black span) within `ROBOT_IR_JUNCTION_SKEW_MS`
+(60 ms) of each other. It retains a match for 40 ms so the motor loop can see it
+between samples. By default (`ROBOT_JUNCTION_STOP_ONLY=1`), the first match
+starts one straight encoder-measured advance of `ROBOT_ROUTE_ENTRY_MM` (70 mm),
+then both wheels stay stopped until reset. A continuing match does not extend
+the move; clearing the marking does not cancel it. No route or turn is executed.
+Without valid wheel feedback the robot stops rather than guessing the distance.
+The default build uses the stored GP26/GP27 white and black ADC values at
+boot; no GP20 presses or serial session are needed. Start on the approach
+with the line between the sensors. Once stopped, duty stays at 0/0 even if
+the sensors subsequently see white. Tune `ROBOT_ROUTE_ENTRY_MM` to place the
+wheel axle at the crossbar centre, accounting for coasting at the approach speed.
 
 Two sensors cannot distinguish a crossroads from every wide bend or infer
 which exits exist. Use a marker wide enough to cover both GP26 and GP27 at
@@ -92,6 +97,8 @@ once, and a real branch in the test direction.
 
 ### First junction only (no barcode or dashboard)
 
+For route/turn tests rather than the detection-only stop, set
+`ROBOT_JUNCTION_STOP_ONLY` to 0 in `app_program/robot_config.h` and rebuild.
 Run `make -C build_make IR_JUNCTION=around -j8` to produce `*_ir_around.uf2`.
 It follows the line to the first junction, drives the axle onto it, pivots
 180°, and stops until reset. `IR_JUNCTION=left` or `right` builds a 90° test

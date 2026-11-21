@@ -11,19 +11,19 @@ bash "$root/tools/test_barcode.sh"
     "$root/app_program/robot_control.c" -o "$work/test_robot"
 "$work/test_robot"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
-    -DROBOT_BARCODE_ROUTE_ENABLE=1 -DROBOT_ENCODER_FEEDBACK_ENABLE=1 \
+    -DROBOT_JUNCTION_STOP_ONLY=0 -DROBOT_BARCODE_ROUTE_ENABLE=1 -DROBOT_ENCODER_FEEDBACK_ENABLE=1 \
     -DROBOT_STRAIGHT_TEST=0 -DROBOT_ULTRASONIC_STOP_ENABLE=1 \
     "$root/testing/integration/test_junction_route.c" \
     "$root/app_program/robot_control.c" -o "$work/test_junction_route"
 "$work/test_junction_route"
 for direction in 1 2 3; do
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
-        -DAPP_IR_JUNCTION="$direction" "$root/testing/integration/test_ir_junction.c" \
+        -DROBOT_JUNCTION_STOP_ONLY=0 -DAPP_IR_JUNCTION="$direction" "$root/testing/integration/test_ir_junction.c" \
         "$root/app_program/robot_control.c" -o "$work/test_ir_junction"
     "$work/test_ir_junction"
 done
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" -I"$root/testing/host" \
-    -DAPP_JUNCTION_TEST=1 "$root/testing/integration/test_manual_junction.c" \
+    -DROBOT_JUNCTION_STOP_ONLY=0 -DAPP_JUNCTION_TEST=1 "$root/testing/integration/test_manual_junction.c" \
     "$root/app_program/robot_control.c" -o "$work/test_manual_junction"
 "$work/test_manual_junction"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/testing/host" \

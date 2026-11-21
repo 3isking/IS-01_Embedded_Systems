@@ -29,13 +29,15 @@ static void test_ir_capture(void)
     IrJunction ir = {0};
     RobotDecision d = tick(&c, &w, 1000, 200, 0, false);
     assert(d.left_duty == d.right_duty && c.junction_probe);
-    RobotSnapshot s = sample(&ir, 1002, 700, 0, false);
+    /* A weak flash on one sensor is not a junction. Both at 32% (below the
+     * old 45% threshold), even in different samples, must trigger entry. */
+    RobotSnapshot s = sample(&ir, 1002, 320, 0, false);
     assert(!s.line.junction_recent);
-    s = sample(&ir, 1044, 0, 700, false);
+    s = sample(&ir, 1044, 0, 320, false);
     assert(s.line.state == ROBOT_LINE_FOUND && s.line.junction_recent);
-    s = sample(&ir, 1050, 0, 0, false); /* marker cleared before motor tick */
+    s = sample(&ir, 1074, 0, 0, false); /* 30 ms later, marker already clear */
     assert(s.line.state == ROBOT_LINE_FOUND && s.line.junction_recent);
-    d = robot_control_with_wheels(&c, &s, 1050, true, &w);
+    d = robot_control_with_wheels(&c, &s, 1074, true, &w);
     assert(d.mode == ROBOT_JUNCTION && c.route.status.stage == ROUTE_ENTER);
 
     ir = (IrJunction){0};

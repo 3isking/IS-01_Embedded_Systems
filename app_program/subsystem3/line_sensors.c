@@ -152,7 +152,8 @@ void line_sensors_task(INT stacd, void *exinf)
     int16_t unused;
     if (calibrated && robot_line_classify(white, white, black, &unused) == ROBOT_LINE_FAULT)
         calibrated = false;
-    unsigned min_contrast = APP_IR_JUNCTION == 3 ? ROBOT_IR_TEST_MIN_CONTRAST : ROBOT_MIN_IR_CONTRAST;
+    unsigned min_contrast = (ROBOT_JUNCTION_STOP_ONLY || APP_IR_JUNCTION == 3)
+        ? ROBOT_IR_TEST_MIN_CONTRAST : ROBOT_MIN_IR_CONTRAST;
     for (unsigned i = 0; i < 2; ++i) {
         int delta = (int)black[i] - white[i];
         if ((unsigned)(delta < 0 ? -delta : delta) < min_contrast) calibrated = false;
@@ -160,15 +161,15 @@ void line_sensors_task(INT stacd, void *exinf)
     if (!calibrated) {
         RobotLine line = {.state = ROBOT_LINE_FAULT, .timestamp_ms = robot_now_ms()};
         (void)robot_publish_line(&line);
-        tm_printf((UB*)"LINE: calibration/ADC failed; need >=%u counts contrast on GP26/GP27. Reset required.\n",
-                  (UINT)min_contrast);
+        tm_printf((UB*)"LINE: calibration/ADC failed: GP26/GP27 white=%u/%u black=%u/%u; need >=%u counts contrast each. Reset required.\n",
+                  white[0], white[1], black[0], black[1], (UINT)min_contrast);
         tk_ext_tsk();
         return;
     }
     tm_printf((UB*)"LINE: %s. WHITE=%u/%u/%u BLACK=%u/%u/%u. Place black line BETWEEN GP26/GP27; both sensors on white.\n",
               ROBOT_SKIP_IR_CALIBRATION ? "preset calibration loaded" : "calibrated",
               white[0], white[1], white[2], black[0], black[1], black[2]);
-#if APP_IR_JUNCTION == 3 && !ROBOT_SKIP_IR_CALIBRATION
+#if APP_IR_JUNCTION == 3 && !ROBOT_JUNCTION_STOP_ONLY && !ROBOT_SKIP_IR_CALIBRATION
     wait_button_press("Place the robot on the approach with the line between GP26/GP27; keep the track clear");
 #endif
     barcode = (BarcodeCapture){0};

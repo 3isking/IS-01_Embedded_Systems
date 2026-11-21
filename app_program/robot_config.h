@@ -129,11 +129,16 @@
 /* Slower drive profile, retaining the latest local drive-test tuning. */
 #define ROBOT_STEER_MIN_DUTY 12 /* minimum trim must not exceed ROBOT_STEER_DUTY */
 #define ROBOT_SHARP_ERROR 300 /* engage tight pivot at 30% differential, not 60% */
-#define ROBOT_IR_JUNCTION_LEVEL 450 /* both steering sensors >= 45% calibrated black */
+#define ROBOT_IR_JUNCTION_LEVEL 300 /* each steering sensor >= 30% of its white-to-black span */
 #define ROBOT_IR_JUNCTION_OBSERVE_MS 150u /* give a new steering correction time to resolve */
 #define ROBOT_IR_JUNCTION_SKEW_MS 60u /* max time between the two sensors seeing black */
-#define ROBOT_IR_JUNCTION_HOLD_MS 25u /* keep fast IR detections visible to the motor loop */
-#define ROBOT_CROSSING_MAX_MS 250u /* cap for a crossing without a queued choice */
+#define ROBOT_IR_JUNCTION_HOLD_MS 40u /* retain brief matches beyond a 30 ms motor gap */
+/* Advance ROBOT_ROUTE_ENTRY_MM into the first junction, then hold until reset.
+ * Set 0 to run the route/turn profiles. */
+#ifndef ROBOT_JUNCTION_STOP_ONLY
+#define ROBOT_JUNCTION_STOP_ONLY 1
+#endif
+#define ROBOT_CROSSING_MAX_MS 250u /* route mode only: cap for an uncommanded crossing */
 #define ROBOT_SHARP_INNER_DUTY 0 /* inner wheel 0% on steep bend for tight pivot */
 #define ROBOT_STEER_DIRECTION (-1) /* -1 reverses turn side to match M1/M2 & IR wiring */
 /* Lowest PWM percent that reliably turns a wheel on the floor. Steering duty
@@ -201,7 +206,7 @@
  * Echo MUST be level-shifted to <=3.3 V. Servo/encoders are reserved, not driven. */
 /* Legacy pin names: GP28 is barcode-only. GP26 is LEFT of the steering
  * line, GP27 is RIGHT. Both white -> forward; either black -> turn toward
- * that sensor; both black -> bounded straight crossing, then stop.
+ * that sensor; both black -> measured forward entry, then hold by default.
  * Both-white cannot detect a lost line. */
 #define ROBOT_LINE_LEFT_PIN 26
 #define ROBOT_LINE_CENTRE_PIN 27
@@ -232,12 +237,12 @@
 #define ROBOT_AUTO_RECOVERY_MAX 3u
 #define ROBOT_AUTO_RECOVERY_CLEAR_MS 10000u
 
-/* The U-turn test calibrates on this track instead of using old presets.
- * For other images, set 0 to require the same GP20 calibration. */
+/* Normal junction stops use the stored ADC calibration without a button.
+ * Only the explicit U-turn manoeuvre test calibrates on the track by default. */
 #ifndef ROBOT_SKIP_IR_CALIBRATION
-#define ROBOT_SKIP_IR_CALIBRATION (APP_IR_JUNCTION != 3)
+#define ROBOT_SKIP_IR_CALIBRATION (ROBOT_JUNCTION_STOP_ONLY || APP_IR_JUNCTION != 3)
 #endif
-#define ROBOT_IR_TEST_MIN_CONTRAST 200 /* reject a miscalibrated sensor in the U-turn test */
+#define ROBOT_IR_TEST_MIN_CONTRAST 200 /* minimum usable steering span for junction tests */
 #define ROBOT_IR_WHITE_GP26 210u
 #define ROBOT_IR_WHITE_GP27 210u
 /* Same surface presets as the GP26 line-following sensor. */

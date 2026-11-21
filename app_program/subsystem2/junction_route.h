@@ -17,8 +17,44 @@ static inline void junction_route_interrupt(RobotRoute *r)
     r->resync = true;
 }
 
-#if ROBOT_JUNCTION_AVAILABLE
+#if ROBOT_JUNCTION_AVAILABLE || ROBOT_JUNCTION_STOP_ONLY
 #include "encoder_odometry.h"
+
+static inline void junction_start_entry(RobotRoute *r, const RobotWheels *w, uint32_t now,
+                                        int32_t distance_mm)
+{
+    r->since = now;
+    r->origin[0] = w->left;
+    r->origin[1] = w->right;
+    r->target[0] = encoder_distance_target_counts(distance_mm, LEFT_ENCODER_COUNTS_PER_REV);
+    r->target[1] = encoder_distance_target_counts(distance_mm, RIGHT_ENCODER_COUNTS_PER_REV);
+    r->status.stage = ROUTE_ENTER;
+}
+
+/* One bounded encoder step. Zero duty on both wheels means target reached,
+ * unless the stage changed to ABORTED. Never drive a finished wheel farther. */
+static inline RobotDecision junction_wheel_step(RobotRoute *r, const RobotWheels *w, uint32_t now)
+{
+    bool turning = r->status.stage == ROUTE_TURN;
+    int left_dir = turning && r->status.action != ROUTE_RIGHT ? -1 : 1;
+    int right_dir = turning ? -left_dir : 1;
+    int64_t dl = (int32_t)((uint32_t)w->left - (uint32_t)r->origin[0]);
+    int64_t dr = (int32_t)((uint32_t)w->right - (uint32_t)r->origin[1]);
+    dl *= left_dir;
+    dr *= right_dir;
+    if (now - r->since >= (turning ? ROBOT_ROUTE_TURN_TIMEOUT_MS : ROBOT_ROUTE_ENTRY_TIMEOUT_MS) ||
+        dl < -MOTOR_ENCODER_WRONG_DIRECTION_COUNTS || dr < -MOTOR_ENCODER_WRONG_DIRECTION_COUNTS) {
+        junction_route_interrupt(r);
+        return (RobotDecision){.mode = ROBOT_LINE_WAIT};
+    }
+    int duty = turning ? ROBOT_ROUTE_TURN_DUTY : ROBOT_BASE_DUTY;
+    return (RobotDecision){.mode = ROBOT_JUNCTION,
+        .left_duty = dl < r->target[0] ? left_dir * duty : 0,
+        .right_duty = dr < r->target[1] ? right_dir * duty : 0};
+}
+#endif
+
+#if ROBOT_JUNCTION_AVAILABLE
 
 _Static_assert(ROBOT_ROUTE_ENTRY_MM > 0 && ROBOT_ROUTE_EXIT_MM >= 0 &&
     ROBOT_ROUTE_TURN_DUTY >= ROBOT_MIN_MOVING_DUTY && ROBOT_ROUTE_TURN_DUTY <= 100 &&
@@ -176,14 +212,9 @@ static inline bool junction_route_step(RobotControl *c, const RobotLine *line,
     }
 #endif
     if (r->status.stage == ROUTE_WAIT && new_junction) {
-        r->since = now;
-        r->origin[0] = w->left;
-        r->origin[1] = w->right;
         int32_t distance = ROBOT_ROUTE_ENTRY_MM;
         if (r->status.action == ROUTE_FORWARD) distance += ROBOT_ROUTE_EXIT_MM;
-        r->target[0] = encoder_distance_target_counts(distance, LEFT_ENCODER_COUNTS_PER_REV);
-        r->target[1] = encoder_distance_target_counts(distance, RIGHT_ENCODER_COUNTS_PER_REV);
-        r->status.stage = ROUTE_ENTER;
+        junction_start_entry(r, w, now, distance);
     }
     if (!junction_route_active(r)) return false;
     *out = (RobotDecision){.mode = ROBOT_JUNCTION};
@@ -207,29 +238,10 @@ static inline bool junction_route_step(RobotControl *c, const RobotLine *line,
         r->since = now;
     }
     bool turning = r->status.stage == ROUTE_TURN;
-    uint32_t timeout = turning ? ROBOT_ROUTE_TURN_TIMEOUT_MS : ROBOT_ROUTE_ENTRY_TIMEOUT_MS;
-    if (now - r->since >= timeout) {
-        *out = junction_route_abort(r);
-        return true;
-    }
-    int duty = turning ? ROBOT_ROUTE_TURN_DUTY : ROBOT_BASE_DUTY;
-    int left_dir = turning && r->status.action != ROUTE_RIGHT ? -1 : 1;
-    int right_dir = turning ? -left_dir : 1;
-    int64_t dl = (int32_t)((uint32_t)w->left - (uint32_t)r->origin[0]);
-    int64_t dr = (int32_t)((uint32_t)w->right - (uint32_t)r->origin[1]);
-    dl *= left_dir;
-    dr *= right_dir;
-    if (dl < -MOTOR_ENCODER_WRONG_DIRECTION_COUNTS || dr < -MOTOR_ENCODER_WRONG_DIRECTION_COUNTS) {
-        *out = junction_route_abort(r);
-        return true;
-    }
-    if (dl >= r->target[0] && dr >= r->target[1]) {
-        if (r->status.action == ROUTE_FORWARD) return junction_route_finish(c, line, now, out);
-        junction_route_settle(r, turning ? ROUTE_SETTLE_EXIT : ROUTE_SETTLE_TURN, now, w);
-        return true;
-    }
-    if (dl < r->target[0]) out->left_duty = left_dir * duty;
-    if (dr < r->target[1]) out->right_duty = right_dir * duty;
+    *out = junction_wheel_step(r, w, now);
+    if (r->status.stage == ROUTE_ABORTED || out->left_duty || out->right_duty) return true;
+    if (r->status.action == ROUTE_FORWARD) return junction_route_finish(c, line, now, out);
+    junction_route_settle(r, turning ? ROUTE_SETTLE_EXIT : ROUTE_SETTLE_TURN, now, w);
     return true;
 }
 #endif /* ROBOT_JUNCTION_AVAILABLE */

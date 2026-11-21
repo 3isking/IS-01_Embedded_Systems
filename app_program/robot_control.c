@@ -176,6 +176,33 @@ RobotDecision robot_control_with_wheels(RobotControl *c, const RobotSnapshot *s,
         junction_route_interrupt(&c->route);
         return stopped(ROBOT_FAULT_STOP, c->latched);
     }
+#if ROBOT_JUNCTION_STOP_ONLY
+    /* Measure from the first detection only, even if the IR task keeps the
+     * match asserted or the sensors clear the crossbar during the advance. */
+    if (junction_seen && !c->junction_hold) {
+        c->junction_hold = true;
+        c->last_error = 0;
+        c->turn_ticks = 0;
+        c->junction_probe = false;
+        c->route.status = (RobotRouteStatus){.stage = ROUTE_ABORTED}; /* discard queued turns */
+        if (ROBOT_ENCODER_FEEDBACK_ENABLE && wheels && wheels->valid)
+            junction_start_entry(&c->route, wheels, now, ROBOT_ROUTE_ENTRY_MM);
+    }
+    if (c->junction_hold) {
+        if (c->route.status.stage == ROUTE_ENTER) {
+            if (!range_valid || s->range.state != ROBOT_RANGE_CLEAR ||
+                (!line_valid && !line_both_black) || !wheels || !wheels->valid) {
+                junction_route_interrupt(&c->route);
+            } else {
+                RobotDecision entry = junction_wheel_step(&c->route, wheels, now);
+                if (c->route.status.stage == ROUTE_ENTER && !entry.left_duty && !entry.right_duty)
+                    c->route.status.stage = ROUTE_DONE;
+                return entry;
+            }
+        }
+        return stopped(ROBOT_JUNCTION, 0); /* completed or interrupted: no turn or restart */
+    }
+#endif
     if (s->range.state != ROBOT_RANGE_CLEAR) {
         c->obstacle = true;
         junction_route_interrupt(&c->route);

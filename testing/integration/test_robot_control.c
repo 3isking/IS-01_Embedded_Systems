@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include "robot_config.h"
 #include "robot_model.h"
+#include "subsystem2/encoder_odometry.h"
 
 static RobotSnapshot healthy(uint32_t now)
 {
@@ -139,6 +140,11 @@ static void test_sensor_recovery(void)
     recovery_dwell(&c, &s, UINT32_MAX - 500);
 }
 
+static void assert_junction_stop(RobotDecision d)
+{
+    assert(d.mode == ROBOT_JUNCTION && !d.left_duty && !d.right_duty && !d.stop_causes);
+}
+
 static void test_steering_observation(void)
 {
     const uint32_t starts[] = {3000, UINT32_MAX - 100};
@@ -157,17 +163,36 @@ static void test_steering_observation(void)
             assert(d.left_duty == d.right_duty);
             d = step(&bend, &s, start + ROBOT_IR_JUNCTION_OBSERVE_MS);
             assert(d.left_duty != d.right_duty);
-            s.line.state = ROBOT_LINE_AMBIGUOUS;
-            d = step(&c, &s, start + 10);
+            /* Match occurred between motor ticks, during the observation window. */
+            s.line.junction_recent = true;
+            c.route.status = (RobotRouteStatus){'A', ROUTE_LEFT, ROUTE_WAIT};
+            RobotWheels wheels = {100, 200, true};
+            s.line.timestamp_ms = s.range.timestamp_ms = start + 10;
+            d = robot_control_with_wheels(&c, &s, start + 10, true, &wheels);
+#if ROBOT_ENCODER_FEEDBACK_ENABLE
             assert(d.left_duty == ROBOT_BASE_DUTY && d.right_duty == ROBOT_BASE_DUTY);
-            assert(c.crossing_pending);
-            s.line.state = ROBOT_LINE_FOUND;
-            d = step(&c, &s, start + 20);
-            assert(d.left_duty == 0 || d.right_duty == 0); /* no exit timer either */
-            assert(c.crossing_pending);
+            assert(c.route.status.stage == ROUTE_ENTER && c.route.status.action == ROUTE_NONE);
+            /* BLOCKED aborts the entry; CLEAR cannot restart it. */
+            RobotControl blocked = c;
+            s.range.state = ROBOT_RANGE_BLOCKED;
+            assert_junction_stop(robot_control_with_wheels(&blocked, &s, start + 12, true, &wheels));
+            s.range.state = ROBOT_RANGE_CLEAR;
+            assert_junction_stop(robot_control_with_wheels(&blocked, &s, start + 14, true, &wheels));
+            /* Repeated detection must not rebase the targets. Stop each wheel
+             * at its measured distance, even after the sensors clear the tape. */
+            wheels.left += encoder_distance_target_counts(ROBOT_ROUTE_ENTRY_MM, LEFT_ENCODER_COUNTS_PER_REV);
+            d = robot_control_with_wheels(&c, &s, start + 18, true, &wheels);
+            assert(!d.left_duty && d.right_duty == ROBOT_BASE_DUTY);
+            s.line.junction_recent = false;
+            wheels.right += encoder_distance_target_counts(ROBOT_ROUTE_ENTRY_MM, RIGHT_ENCODER_COUNTS_PER_REV);
+            assert_junction_stop(robot_control_with_wheels(&c, &s, start + 20, true, &wheels));
+            assert(c.route.status.stage == ROUTE_DONE);
+#else
+            assert_junction_stop(d); /* no open-loop guess at entry distance */
+            s.line.junction_recent = false;
+#endif
             s.line.error = 0;
-            step(&c, &s, start + 30);
-            assert(!c.crossing_pending);
+            assert_junction_stop(step(&c, &s, start + 30));
         }
     }
 }
@@ -249,11 +274,8 @@ int main(void)
     s = healthy(3000);
     s.line.state = ROBOT_LINE_AMBIGUOUS;
     d = step(&c, &s, 3000);
-    assert(d.left_duty == ROBOT_BASE_DUTY && d.right_duty == ROBOT_BASE_DUTY);
-    d = step(&c, &s, 3000 + ROBOT_CROSSING_MAX_MS);
-    assert(d.mode == ROBOT_LINE_WAIT && !d.left_duty && !d.right_duty);
-    d = step(&c, &s, 3000 + ROBOT_CROSSING_MAX_MS + 10);
-    assert(d.mode == ROBOT_LINE_WAIT); /* no repeated blind crossing */
+    assert_junction_stop(d);
+    assert_junction_stop(step(&c, &s, 3000 + ROBOT_CROSSING_MAX_MS + 10));
     c = started();
     s.line.state = ROBOT_LINE_FOUND;
     s.line.error = -1000; /* left sensor enters curve first */
@@ -262,13 +284,13 @@ int main(void)
            (ROBOT_STEER_DIRECTION > 0 ? d.left_duty < d.right_duty : d.left_duty > d.right_duty));
     s.line.state = ROBOT_LINE_AMBIGUOUS; /* crossbar after one-sided entry */
     d = step(&c, &s, 3510);
-    assert(d.left_duty == ROBOT_BASE_DUTY && d.right_duty == ROBOT_BASE_DUTY && !c.latched);
+    assert_junction_stop(d);
     assert(c.last_error == 0 && c.turn_ticks == 0);
     s.line.state = ROBOT_LINE_FOUND;
     s.line.error = 1000;
     d = step(&c, &s, 3515);
-    assert(d.left_duty == 0 || d.right_duty == 0); /* immediate steering on exit */
-    /* Junction handling cannot mask an obstacle. */
+    assert_junction_stop(d); /* coasting to an edge must not restart steering */
+    /* Even an obstacle scan must not trigger a bypass out of the hold. */
     c = started();
     s = healthy(4000);
     s.line.state = ROBOT_LINE_AMBIGUOUS;
@@ -276,7 +298,7 @@ int main(void)
     s.line.state = ROBOT_LINE_FOUND;
     s.range.state = ROBOT_RANGE_BLOCKED;
     d = step(&c, &s, 4005);
-    assert(d.mode == ROBOT_OBSTACLE_HOLD && !d.left_duty && !d.right_duty);
+    assert_junction_stop(d);
     c = started();
     s = healthy(3000);
     s.range.distance_cm = 0;
@@ -329,7 +351,7 @@ int main(void)
             else if (pattern == 2)
                 assert(d.left_duty >= 0 && d.right_duty >= 0 &&
                        (ROBOT_STEER_DIRECTION > 0 ? d.left_duty > d.right_duty : d.left_duty < d.right_duty));
-            else assert(d.left_duty == ROBOT_BASE_DUTY && d.right_duty == ROBOT_BASE_DUTY);
+            else assert_junction_stop(d);
         }
     }
     /* Barcode calibration may have no contrast, or even invalid ADC values. */
@@ -349,7 +371,7 @@ int main(void)
                (ROBOT_MIN_IR_CONTRAST <= 100 ? ROBOT_LINE_FOUND : ROBOT_LINE_FAULT));
     }
     /* 15% white deadband -> straight; partial edge -> proportional forward arc;
-     * junction threshold on both steering sensors -> crossing. */
+     * junction threshold on both steering sensors -> stop. */
     uint16_t deadband[3] = {874, 500, 0}; /* 374/2500 = 14.9% */
     assert(robot_line_classify(deadband, white, black, &error) == ROBOT_LINE_FOUND && error == 0);
     uint16_t graze_left[3] = {1750, 500, 0}; /* 50% contrast -> -500 */
