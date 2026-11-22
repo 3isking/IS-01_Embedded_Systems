@@ -75,8 +75,10 @@ class DecoderView:
             return self.snapshot(now)          # duplicate delivery
         self.last_packet = packet
         gap = self.next is not None and (packet["seq"] != self.next or packet["stream"] != self.stream)
-        if packet["seq"] < (self.next or 0) and packet["stream"] == self.stream:
-            self.bars.clear()                  # the robot restarted its bar count
+        # seq is global across decoder stream breaks. A backward sequence
+        # means old wheel positions cannot be overlaid on this boot's trace.
+        if self.next is not None and (packet["seq"] - self.next) & 0x80000000:
+            self.bars.clear()
         self.notice = ("Some bars were not received (robot reboot or a lost message)." if gap else
                        "Decoded on the robot. The dashboard only displays it.")
         self.stream, self.lost, self.swing = packet["stream"], packet["lost"], packet["swing"]

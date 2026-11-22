@@ -1,9 +1,15 @@
 #include "telemetry_test_support.h"
 #include "../../app_program/subsystem1/telemetry.c"
+/* Run both real initializers against the same kernel object table, as at boot. */
+const char *us_err_str(ER error) { (void)error; return "error"; }
+#define dropped diagnostics_dropped
+#include "../../app_program/subsystem1/diagnostics.c"
+#undef dropped
 
 int main(void)
 {
     assert(telemetry_init() == E_OK);
+    assert(diagnostics_init() == E_OK); /* subsystem5_init must succeed before motor startup */
     char packet[TELEM_JSON_MAX];
     /* Full-sized debug records and ramp reports must have live queues. */
     BarcodeDebug debug = {.kind = BARCODE_DEBUG_STATUS, .raw = 1234};

@@ -5,7 +5,9 @@
 #define IMPORT extern
 #define EXPORT
 #define LOCAL static
+#ifndef USE_TMONITOR
 #define USE_TMONITOR 1
+#endif
 #ifndef TK_SUPPORT_SMP
 #define TK_SUPPORT_SMP 0
 #endif

@@ -139,25 +139,28 @@ int main(void)
     IrJunction sweep = {0};
     if (APP_IR_JUNCTION == ROUTE_LEFT || APP_IR_JUNCTION == ROUTE_AROUND) {
         /* Nominal 90/180 degrees over blank floor is NOT a completed IR turn. */
-        assert(c.route.status.stage == ROUTE_ALIGN_UTURN && d.left_duty == -ROBOT_UTURN_ALIGN_DUTY);
+        int sweep_duty = APP_IR_JUNCTION == ROUTE_AROUND ? ROBOT_UTURN_ALIGN_DUTY : ROBOT_BRANCH_ALIGN_DUTY;
+        assert(c.route.status.stage == ROUTE_ALIGN_UTURN && d.left_duty == -sweep_duty);
         /* One flash from BEFORE the sweep is not evidence. Then a fresh
          * edge that clears between motor ticks must still be recognised. */
         sample(&sweep, now - 2, 0, 800, false);
         RobotSnapshot s = sample(&sweep, now += 2, 0, 0, false);
         d = robot_control_with_wheels(&c, &s, now, true, &w);
-        assert(d.right_duty == ROBOT_UTURN_ALIGN_DUTY);
+        assert(d.right_duty == sweep_duty);
         sample(&sweep, now + 2, 800, 0, false); /* near (left) sensor, then the central gap */
         s = sample(&sweep, now += 10, 165, 0, false);
         d = robot_control_with_wheels(&c, &s, now, true, &w);
-        assert(c.route.status.stage == ROUTE_OVERSHOOT_UTURN && d.left_duty == -ROBOT_UTURN_OVERSHOOT_DUTY);
-        w.left -= encoder_turn_target_counts(ROBOT_UTURN_OVERSHOOT_MDEG, LEFT_ENCODER_COUNTS_PER_REV);
-        w.right += encoder_turn_target_counts(ROBOT_UTURN_OVERSHOOT_MDEG, RIGHT_ENCODER_COUNTS_PER_REV);
-        d = tick(&c, &w, now += 10, 0, 0, false);
+        if (APP_IR_JUNCTION == ROUTE_LEFT) {
+            assert(c.route.status.stage == ROUTE_OVERSHOOT_UTURN && d.left_duty == -ROBOT_LEFT_OVERSHOOT_DUTY);
+            w.left -= encoder_turn_target_counts(ROBOT_LEFT_OVERSHOOT_MDEG, LEFT_ENCODER_COUNTS_PER_REV);
+            w.right += encoder_turn_target_counts(ROBOT_LEFT_OVERSHOOT_MDEG, RIGHT_ENCODER_COUNTS_PER_REV);
+            d = tick(&c, &w, now += 10, 0, 0, false);
+        }
     } else { /* Right turn cuts pivot power even if GP27 and GP26 flashed between ticks. */
-        assert(c.route.status.stage == ROUTE_ALIGN_UTURN && d.left_duty == ROBOT_UTURN_ALIGN_DUTY);
+        assert(c.route.status.stage == ROUTE_ALIGN_UTURN && d.left_duty == ROBOT_BRANCH_ALIGN_DUTY);
         sample(&sweep, now - 2, 900, 0, false);
         RobotSnapshot s = sample(&sweep, now += 2, 0, 0, false);
-        assert(robot_control_with_wheels(&c, &s, now, true, &w).left_duty == ROBOT_UTURN_ALIGN_DUTY);
+        assert(robot_control_with_wheels(&c, &s, now, true, &w).left_duty == ROBOT_BRANCH_ALIGN_DUTY);
         sample(&sweep, now + 2, 0, 900, false);
         sample(&sweep, now + 4, 900, 0, false);
         s = sample(&sweep, now += 10, 0, 0, false);

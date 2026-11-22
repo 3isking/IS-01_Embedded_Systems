@@ -29,7 +29,10 @@ Open <http://localhost:8080>. Python standard library only; no internet needed.
 ## Barcode instruction cards
 
 The **Barcode junction instructions** card reads `config/barcode_routes.def`,
-the same map compiled into the firmware. Pick a character, click **Simulate
+the same settings compiled into the firmware. Change `ROBOT_JUNCTION_DEFAULT(...)`
+for the no-card action, and add, edit or remove `ROBOT_BARCODE_ROUTE(...)` rows
+for individual letters. Simulate a junction without a scan to preview the default.
+Pick a character, click **Simulate
 scan**, then **Simulate next junction** to preview the one-shot action. The
 simulation runs in the browser only: no broker is needed and nothing reaches the
 robot. Refresh after editing the map; rebuild and flash the Pico before testing
@@ -89,19 +92,34 @@ reboots that happen while the dashboard is running are seen.
 
 - Samples go onto a wheel-encoder distance grid (~0.1 mm cells). At low duty the
   robot moves stop-go, and a pause over a bar would stretch it in time; in
-  distance a pause adds nothing.
+  distance a pause adds nothing. Up to four counts of backlash are tolerated
+  against the wheels' and centre's forward high-water marks; returning to a
+  previously reached position is not counted as extra travel.
 - The trace is normalised with GP28's calibration (0 white, 1000 black) and
   smoothed. A bar is any darkness peak that rises above white by 5% and by more
   than the measured noise (`swing`, 30–150 of 1000), however faint. The IR spot
   is wider than a narrow bar, so narrow bars only reach about half of black.
+- A dark gap between nearby bars need not return to white. Above 75% darkness,
+  the decoder uses a shorter filter at local dips and requires a drop of at
+  least 14% of the calibration span and twice the noise swing, followed by a
+  rise of at least one swing. The dashed raw timing thresholds are separate.
 - Each bar is measured between its edges: where the trace crosses halfway
   between the bar's own peak and the valley on each side.
 - 15 bars, with a white margin of 3 narrow widths before and after, are fitted
   to every `*A*`..`*Z*` template in both directions. Two fits are tried:
   - Edge widths: rejected above 35% RMS error of the narrow width, outside a
     wide/narrow ratio of 1.7–4, or with an edge bias over half a narrow width.
+    For thin-looking ink, a negative bias of up to 80% is allowed on the full
+    frame only if *every* wide bar is at least 1.5× the widest narrow bar and
+    *every* wide gap is at least 1.1× the widest narrow gap.
   - Peak heights: the wide bars must be 1.3× taller than the narrow ones, then
     centre-to-centre distances are fitted, rejected above 50%.
+- If both fits fail and exactly one payload bar is at least twice as long as
+  the next longest bar, the edge fitter can estimate widths from the other
+  28 runs. It accepts only a unique full pattern: all 29 runs must clearly
+  classify (including both stars), the stretched bar must be wide and no more
+  than 3× its predicted width, and both quiet margins are still required. For
+  this retry the reported edge RMS is over the 28 fitted runs.
 - A decoded letter goes straight to the junction route logic (subsystem 2) and
   to the serial log, for example
   `BARCODE: *R* read forward, edge fit, error 0.120 narrow; narrow 1279 um, wide 3199 um`.
@@ -134,6 +152,12 @@ read (direction, fit, error, narrow and wide widths) and the earlier ones. The
 bars the robot found, placed by wheel position; hover a bar for its width and
 peak. Bars can be placed only while every sample in the trace has a valid
 encoder position.
+
+For a missed read, click **Download recent scan data** on the GP28 trace just
+after the pass. `barcode-capture.json` contains the last 256 ADC/decoder MQTT
+packets (topic, receive time and original JSON payload), including wheel
+positions and any bars/letters the Pico reported. This rolling capture is in
+laptop memory only; restarting the dashboard clears it.
 
 ## Raw streams (display only)
 

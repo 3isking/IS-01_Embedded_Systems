@@ -42,8 +42,8 @@ static void band(Scan *s, uint16_t raw, unsigned counts)
 
 static void symbol(Scan *s, char c, bool reverse)
 {
-    static const char *const letters = "*FLRU";
-    static const char *const patterns[] = {"nwnnwnwnn", "nnwnwwnnn", "nnwnnnnww", "wnnnnnwwn", "wwnnnnnnw"};
+    static const char *const letters = "*DXYZ";
+    static const char *const patterns[] = {"nwnnwnwnn", "nnnnwwnnw", "nwnnwnnnw", "wwnnwnnnn", "nwwnwnnnn"};
     const char *p = 0;
     for (unsigned i = 0; letters[i]; ++i)
         if (letters[i] == c) p = patterns[i];
@@ -66,7 +66,7 @@ static void test_scan(void)
     band(&s, 210, NARROW_COUNTS * 12);
     symbol(&s, '*', false);
     band(&s, 210, NARROW_COUNTS);
-    symbol(&s, 'L', false);
+    symbol(&s, 'D', false);
     band(&s, 210, NARROW_COUNTS);
     assert(s.detections == 0); /* bare character isn't a route frame */
     symbol(&s, '*', false);
@@ -74,21 +74,25 @@ static void test_scan(void)
     for (unsigned tick = 0; tick < 150; ++tick) sample(&s, 210, 0);
     assert(s.detections == 0); /* a pause can't replace the trailing white margin */
     band(&s, 210, NARROW_COUNTS * 11);
-    assert(s.detections == 1 && s.last == 'L' && s.direction == 1);
+    assert(s.detections == 1 && s.last == 'D' && s.direction == 1);
     band(&s, 210, NARROW_COUNTS * 12);
     assert(s.detections == 1); /* no re-send from persistent sensor state */
 
-    /* Either direction: the robot may meet a card from its far side. */
-    for (unsigned reverse = 0; reverse <= 1; ++reverse) {
-        scan_init(&s, 0, 0);
-        band(&s, 210, NARROW_COUNTS * 12);
-        symbol(&s, '*', reverse);
-        band(&s, 210, NARROW_COUNTS);
-        symbol(&s, 'R', reverse);
-        band(&s, 210, NARROW_COUNTS);
-        symbol(&s, '*', reverse);
-        band(&s, 210, NARROW_COUNTS * 12);
-        assert(s.detections == 1 && s.last == 'R' && s.direction == (reverse ? -1 : 1));
+    /* Decoder fixtures: recognition is independent of the editable route map.
+     * The manoeuvre tests below exercise all configured actions. */
+    static const char cards[] = "DXYZ";
+    for (unsigned i = 0; cards[i]; ++i) {
+        for (unsigned reverse = 0; reverse <= 1; ++reverse) {
+            scan_init(&s, 0, 0);
+            band(&s, 210, NARROW_COUNTS * 12);
+            symbol(&s, '*', reverse);
+            band(&s, 210, NARROW_COUNTS);
+            symbol(&s, cards[i], reverse);
+            band(&s, 210, NARROW_COUNTS);
+            symbol(&s, '*', reverse);
+            band(&s, 210, NARROW_COUNTS * 12);
+            assert(s.detections == 1 && s.last == cards[i] && s.direction == (reverse ? -1 : 1));
+        }
     }
 
     /* Multi-character payload, not a route command. */
@@ -96,9 +100,9 @@ static void test_scan(void)
     band(&s, 210, NARROW_COUNTS * 12);
     symbol(&s, '*', false);
     band(&s, 210, NARROW_COUNTS);
-    symbol(&s, 'R', false);
+    symbol(&s, 'X', false);
     band(&s, 210, NARROW_COUNTS);
-    symbol(&s, 'U', false);
+    symbol(&s, 'D', false);
     band(&s, 210, NARROW_COUNTS);
     symbol(&s, '*', false);
     band(&s, 210, NARROW_COUNTS * 12);
@@ -109,7 +113,7 @@ static void test_scan(void)
     symbol(&s, '*', false);
     band(&s, 210, NARROW_COUNTS);
     s.time += 30000; /* acquisition gap invalidates the partial scan */
-    symbol(&s, 'F', false);
+    symbol(&s, 'Z', false);
     band(&s, 210, NARROW_COUNTS);
     symbol(&s, '*', false);
     band(&s, 210, NARROW_COUNTS * 12);
@@ -182,19 +186,20 @@ static void test_manoeuvre(uint8_t ch, uint8_t action)
         int left_dir = action == ROUTE_RIGHT ? 1 : -1;
         assert(d.left_duty == left_dir * ROBOT_ROUTE_TURN_DUTY && d.right_duty == -d.left_duty);
         /* Present the tape early/late relative to the nominal encoder angle. */
-        int angle = action == ROUTE_AROUND ? (ch ? 165000 : 195000) :
+        int angle = action == ROUTE_AROUND ? (ch ? 165000 : ROBOT_UTURN_ALIGN_LIMIT_MDEG - 1000) :
                     action == ROUTE_LEFT ? (ch ? 75000 : 105000) : 90000;
         w.left += left_dir * encoder_turn_target_counts(angle, LEFT_ENCODER_COUNTS_PER_REV);
         w.right -= left_dir * encoder_turn_target_counts(angle, RIGHT_ENCODER_COUNTS_PER_REV);
         if (action == ROUTE_LEFT || action == ROUTE_AROUND) {
             d = step(&c, &s, &w, now += 10);
             assert(c.route.status.stage == ROUTE_ALIGN_UTURN);
-            assert(d.left_duty == -ROBOT_UTURN_ALIGN_DUTY && d.right_duty == ROBOT_UTURN_ALIGN_DUTY);
+            int sweep = action == ROUTE_AROUND ? ROBOT_UTURN_ALIGN_DUTY : ROBOT_BRANCH_ALIGN_DUTY;
+            assert(d.left_duty == -sweep && d.right_duty == sweep);
             RobotControl missing_line = c;
             int search_limit = action == ROUTE_LEFT ? ROBOT_LEFT_ALIGN_LIMIT_MDEG : ROBOT_UTURN_ALIGN_LIMIT_MDEG;
             RobotWheels limit = {
                 .left = c.route.origin[0] - encoder_turn_target_counts(search_limit, LEFT_ENCODER_COUNTS_PER_REV),
-                .right = c.route.origin[1] + encoder_turn_target_counts(search_limit, RIGHT_ENCODER_COUNTS_PER_REV),
+                .right = w.right, /* one wheel at the limit cuts power to both */
                 .valid = true};
             both_stopped(step(&missing_line, &s, &limit, now + 10), ROBOT_LINE_WAIT);
             assert(missing_line.route.status.stage == ROUTE_ABORTED);
@@ -208,24 +213,29 @@ static void test_manoeuvre(uint8_t ch, uint8_t action)
             s.line.black_mask = s.line.edge_mask = 1;
             s.line.edge_ms = now + 2;
             s.line.error = -800;
-            assert(step(&c, &s, &w, now += 10).left_duty == -ROBOT_UTURN_ALIGN_DUTY);
+            assert(step(&c, &s, &w, now += 10).left_duty == -sweep);
             s.line.black_mask = ch ? 2 : 0;
             s.line.edge_mask = 2;
             s.line.edge_ms = now + 2;
             s.line.error = ch ? 800 : 0;
             d = step(&c, &s, &w, now += 10);
-            assert(c.route.status.stage == ROUTE_OVERSHOOT_UTURN);
-            assert(d.left_duty == -ROBOT_UTURN_OVERSHOOT_DUTY && d.right_duty == -d.left_duty);
-            RobotControl jammed = c;
-            both_stopped(step(&jammed, &s, &w, c.route.since + ROBOT_ROUTE_TURN_TIMEOUT_MS), ROBOT_LINE_WAIT);
-            assert(jammed.route.status.stage == ROUTE_ABORTED);
-            w.left -= encoder_turn_target_counts(ROBOT_UTURN_OVERSHOOT_MDEG, LEFT_ENCODER_COUNTS_PER_REV);
-            d = step(&c, &s, &w, now += 10);
-            assert(!d.left_duty && d.right_duty == ROBOT_UTURN_OVERSHOOT_DUTY);
-            w.right += encoder_turn_target_counts(ROBOT_UTURN_OVERSHOOT_MDEG, RIGHT_ENCODER_COUNTS_PER_REV);
+            if (action == ROUTE_AROUND) {
+                both_stopped(d, ROBOT_JUNCTION); /* no extra rotation on the return-line tick */
+                assert(c.route.status.stage == ROUTE_SETTLE_EXIT);
+            } else {
+                assert(c.route.status.stage == ROUTE_OVERSHOOT_UTURN);
+                assert(d.left_duty == -ROBOT_LEFT_OVERSHOOT_DUTY && d.right_duty == -d.left_duty);
+                RobotControl jammed = c;
+                both_stopped(step(&jammed, &s, &w, c.route.since + ROBOT_ROUTE_TURN_TIMEOUT_MS), ROBOT_LINE_WAIT);
+                assert(jammed.route.status.stage == ROUTE_ABORTED);
+                w.left -= encoder_turn_target_counts(ROBOT_LEFT_OVERSHOOT_MDEG, LEFT_ENCODER_COUNTS_PER_REV);
+                d = step(&c, &s, &w, now += 10);
+                assert(!d.left_duty && d.right_duty == ROBOT_LEFT_OVERSHOOT_DUTY);
+                w.right += encoder_turn_target_counts(ROBOT_LEFT_OVERSHOOT_MDEG, RIGHT_ENCODER_COUNTS_PER_REV);
+            }
         } else { /* clockwise: nominal 90 degrees on white is not success */
             d = step(&c, &s, &w, now += 10);
-            assert(c.route.status.stage == ROUTE_ALIGN_UTURN && d.left_duty == ROBOT_UTURN_ALIGN_DUTY && d.right_duty == -d.left_duty);
+            assert(c.route.status.stage == ROUTE_ALIGN_UTURN && d.left_duty == ROBOT_BRANCH_ALIGN_DUTY && d.right_duty == -d.left_duty);
             RobotControl missing = c;
             RobotWheels limit = w;
             limit.left = c.route.origin[0] + encoder_turn_target_counts(ROBOT_LEFT_ALIGN_LIMIT_MDEG, LEFT_ENCODER_COUNTS_PER_REV);
@@ -310,7 +320,7 @@ static void test_detection_tick_scan(uint8_t ch, uint8_t action)
     assert(step(&c, &s, &w, 1000).mode == ROBOT_JUNCTION);
     assert(c.route.status.stage == ROUTE_ENTER && c.route.status.action == action);
     ++s.line.barcode_seq;
-    s.line.barcode_char = 'U'; /* cannot replace an instruction once entry starts */
+    s.line.barcode_char = ch == 'D' ? 'X' : 'D'; /* cannot replace an instruction once entry starts */
     assert(step(&c, &s, &w, 1010).mode == ROBOT_JUNCTION);
     assert(c.route.status.action == action);
 }
@@ -370,9 +380,11 @@ int main(void)
     test_scan();
     assert(junction_route_action('*') == ROUTE_NONE);
     static const struct { uint8_t ch, action; } routes[] = {
+#define ROBOT_JUNCTION_DEFAULT(action)
 #define ROBOT_BARCODE_ROUTE(ch, action) {ch, ROUTE_##action},
 #include "../../config/barcode_routes.def"
 #undef ROBOT_BARCODE_ROUTE
+#undef ROBOT_JUNCTION_DEFAULT
         {0, ROUTE_NONE},
     };
     for (unsigned i = 0; routes[i].ch; ++i) {

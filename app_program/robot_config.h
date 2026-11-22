@@ -96,11 +96,7 @@
 #error "One-shot IR junction test requires normal motor/sensor tasks, encoders and obstacle stops"
 #endif
 #define ROBOT_BARCODE_ROUTE_AVAILABLE (ROBOT_BARCODE_ROUTE_ENABLE && ROBOT_JUNCTION_READY && !APP_IR_JUNCTION)
-/* No instruction queued: choose ROUTE_LEFT, ROUTE_RIGHT, ROUTE_AROUND (U-turn)
- * or ROUTE_FORWARD. This fallback does not require a barcode reader. */
-#ifndef ROBOT_JUNCTION_DEFAULT_ACTION
-#define ROBOT_JUNCTION_DEFAULT_ACTION ROUTE_RIGHT
-#endif
+/* The no-card action and letter mappings are both set in config/barcode_routes.def. */
 #define ROBOT_JUNCTION_AVAILABLE ROBOT_JUNCTION_READY
 /* GP26/27 detect a junction ahead of the axle. Measure this offset on the
  * robot before track tests. FORWARD travels extra to clear the marking. */
@@ -108,14 +104,15 @@
 #define ROBOT_ROUTE_EXIT_MM 30
 #define ROBOT_ROUTE_TURN_DUTY 24 /* junction pivots only, percent PWM */
 /* Coarse pivot clears the incoming tape before IR looks for the chosen branch.
- * Left and U-turn share sweep duty, overshoot and wiggle; only the window differs. */
+ * The U-turn slows near the return line and coasts without extra powered overshoot. */
 #define ROBOT_LEFT_ALIGN_START_MDEG 55000
 #define ROBOT_LEFT_ALIGN_LIMIT_MDEG 125000
 #define ROBOT_UTURN_ALIGN_START_MDEG 145000
-#define ROBOT_UTURN_ALIGN_LIMIT_MDEG 215000
-#define ROBOT_UTURN_ALIGN_DUTY 18 /* keep the tape sweep slower than the coarse pivot */
-#define ROBOT_UTURN_OVERSHOOT_MDEG 4000 /* once per IR return-line detection; encoder estimate */
-#define ROBOT_UTURN_OVERSHOOT_DUTY 15 /* creep in the original pivot direction */
+#define ROBOT_UTURN_ALIGN_LIMIT_MDEG 188000 /* total pivot from entry, not extra sweep */
+#define ROBOT_UTURN_ALIGN_DUTY 16
+#define ROBOT_BRANCH_ALIGN_DUTY 18 /* left/right 90-degree turns */
+#define ROBOT_LEFT_OVERSHOOT_MDEG 4000 /* left turn only, after IR confirms tape */
+#define ROBOT_LEFT_OVERSHOOT_DUTY 15
 /* Forward arcs after alignment: outer wheel travel, not chassis distance. */
 #define ROBOT_UTURN_WIGGLE_MM 16   /* right, then twice this distance left across centre */
 #define ROBOT_UTURN_WIGGLE_DUTY 16

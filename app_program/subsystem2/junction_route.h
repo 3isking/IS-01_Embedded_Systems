@@ -64,8 +64,8 @@ static inline RobotDecision junction_wheel_step(RobotRoute *r, const RobotWheels
         return (RobotDecision){.mode = ROBOT_LINE_WAIT};
     }
     int duty = turning ? ROBOT_ROUTE_TURN_DUTY : ROBOT_BASE_DUTY;
-    if (aligning) duty = ROBOT_UTURN_ALIGN_DUTY;
-    if (overshooting) duty = ROBOT_UTURN_OVERSHOOT_DUTY;
+    if (aligning) duty = r->status.action == ROUTE_AROUND ? ROBOT_UTURN_ALIGN_DUTY : ROBOT_BRANCH_ALIGN_DUTY;
+    if (overshooting) duty = ROBOT_LEFT_OVERSHOOT_DUTY;
     return (RobotDecision){.mode = ROBOT_JUNCTION,
         .left_duty = dl < r->target[0] ? left_dir * duty : 0,
         .right_duty = dr < r->target[1] ? right_dir * duty : 0};
@@ -74,6 +74,15 @@ static inline RobotDecision junction_wheel_step(RobotRoute *r, const RobotWheels
 
 #if ROBOT_JUNCTION_AVAILABLE
 
+/* Read the fallback even in builds that do not use the barcode reader. */
+#define ROBOT_JUNCTION_DEFAULT(action) enum { JUNCTION_FILE_DEFAULT = ROUTE_##action };
+#define ROBOT_BARCODE_ROUTE(ch, action)
+#include "../../config/barcode_routes.def"
+#undef ROBOT_BARCODE_ROUTE
+#undef ROBOT_JUNCTION_DEFAULT
+#ifndef ROBOT_JUNCTION_DEFAULT_ACTION
+#define ROBOT_JUNCTION_DEFAULT_ACTION ((int)JUNCTION_FILE_DEFAULT)
+#endif
 _Static_assert(ROBOT_JUNCTION_DEFAULT_ACTION >= ROUTE_LEFT && ROBOT_JUNCTION_DEFAULT_ACTION <= ROUTE_FORWARD,
     "ROBOT_JUNCTION_DEFAULT_ACTION must be a left, right, U-turn or forward route");
 
@@ -83,13 +92,13 @@ _Static_assert(ROBOT_ROUTE_ENTRY_MM > 0 && ROBOT_ROUTE_EXIT_MM >= 0 &&
     "Invalid junction motion configuration");
 
 _Static_assert(ROBOT_LEFT_ALIGN_START_MDEG > 0 && ROBOT_LEFT_ALIGN_START_MDEG < 90000 &&
-    ROBOT_LEFT_ALIGN_LIMIT_MDEG > 90000 + ROBOT_UTURN_OVERSHOOT_MDEG && ROBOT_LEFT_ALIGN_LIMIT_MDEG < 180000,
+    ROBOT_LEFT_OVERSHOOT_MDEG > 0 && ROBOT_LEFT_ALIGN_LIMIT_MDEG > 90000 + ROBOT_LEFT_OVERSHOOT_MDEG &&
+    ROBOT_LEFT_ALIGN_LIMIT_MDEG < 180000 && ROBOT_BRANCH_ALIGN_DUTY <= ROBOT_ROUTE_TURN_DUTY &&
+    ROBOT_LEFT_OVERSHOOT_DUTY >= ROBOT_MIN_MOVING_DUTY && ROBOT_LEFT_OVERSHOOT_DUTY <= ROBOT_BRANCH_ALIGN_DUTY,
     "Invalid left-turn IR search window");
 _Static_assert(ROBOT_UTURN_ALIGN_START_MDEG > 90000 && ROBOT_UTURN_ALIGN_START_MDEG < 180000 &&
     ROBOT_UTURN_ALIGN_LIMIT_MDEG > 180000 && ROBOT_UTURN_ALIGN_LIMIT_MDEG < 270000 &&
-    ROBOT_UTURN_ALIGN_DUTY >= ROBOT_MIN_MOVING_DUTY && ROBOT_UTURN_ALIGN_DUTY <= ROBOT_ROUTE_TURN_DUTY &&
-    ROBOT_UTURN_OVERSHOOT_DUTY >= ROBOT_MIN_MOVING_DUTY && ROBOT_UTURN_OVERSHOOT_DUTY <= ROBOT_UTURN_ALIGN_DUTY &&
-    ROBOT_UTURN_OVERSHOOT_MDEG > 0 && ROBOT_UTURN_OVERSHOOT_MDEG < ROBOT_UTURN_ALIGN_LIMIT_MDEG - 180000,
+    ROBOT_UTURN_ALIGN_DUTY >= ROBOT_MIN_MOVING_DUTY && ROBOT_UTURN_ALIGN_DUTY <= ROBOT_ROUTE_TURN_DUTY,
     "Invalid U-turn alignment window or duty");
 _Static_assert(ROBOT_UTURN_WIGGLE_MM > 0 && ROBOT_UTURN_WIGGLE_MS > 0 &&
     ROBOT_UTURN_WIGGLE_DUTY >= ROBOT_MIN_MOVING_DUTY && ROBOT_UTURN_WIGGLE_DUTY <= 100,
@@ -116,8 +125,8 @@ static inline void junction_start_overshoot(RobotRoute *r, const RobotWheels *w)
     /* Shorten the search targets; do not extend the pivot limit or timeout. */
     int64_t left = (int32_t)((uint32_t)r->origin[0] - (uint32_t)w->left);
     int64_t right = (int32_t)((uint32_t)w->right - (uint32_t)r->origin[1]);
-    left += encoder_turn_target_counts(ROBOT_UTURN_OVERSHOOT_MDEG, LEFT_ENCODER_COUNTS_PER_REV);
-    right += encoder_turn_target_counts(ROBOT_UTURN_OVERSHOOT_MDEG, RIGHT_ENCODER_COUNTS_PER_REV);
+    left += encoder_turn_target_counts(ROBOT_LEFT_OVERSHOOT_MDEG, LEFT_ENCODER_COUNTS_PER_REV);
+    right += encoder_turn_target_counts(ROBOT_LEFT_OVERSHOOT_MDEG, RIGHT_ENCODER_COUNTS_PER_REV);
     if (left < r->target[0]) r->target[0] = (int32_t)left;
     if (right < r->target[1]) r->target[1] = (int32_t)right;
     r->status.stage = ROUTE_OVERSHOOT_UTURN;
@@ -133,15 +142,15 @@ static inline void junction_turn_targets(RobotRoute *r, int32_t angle)
 static inline uint8_t junction_route_action(uint8_t c)
 {
     switch (c) {
+#define ROBOT_JUNCTION_DEFAULT(action)
 #define ROBOT_BARCODE_ROUTE(ch, action) \
-        _Static_assert(((ch) >= 'A' && (ch) <= 'Z') || ((ch) >= '0' && (ch) <= '9') || \
-            (ch) == ' ' || (ch) == '-' || (ch) == '.' || (ch) == '$' || (ch) == '/' || \
-            (ch) == '+' || (ch) == '%', "Route requires a Code 39 data character"); \
+        _Static_assert((ch) >= 'A' && (ch) <= 'Z', "Route letter must be uppercase A-Z"); \
         _Static_assert(ROUTE_##action >= ROUTE_LEFT && ROUTE_##action <= ROUTE_FORWARD, \
                        "Route requires LEFT, RIGHT, AROUND or FORWARD"); \
         case ch: return ROUTE_##action;
 #include "../../config/barcode_routes.def"
 #undef ROBOT_BARCODE_ROUTE
+#undef ROBOT_JUNCTION_DEFAULT
     default: return ROUTE_NONE;
     }
 }
@@ -332,9 +341,9 @@ static inline bool junction_route_step(RobotControl *c, const RobotLine *line,
             return true;
         }
         if (junction_return_line(r, line, now)) {
-            if (r->status.action == ROUTE_RIGHT) {
-                /* The chassis already coasts through a clockwise edge. Don't
-                 * add the powered overshoot that works on leftward pivots. */
+            if (r->status.action != ROUTE_LEFT) {
+                /* Right and U-turns coast after the IR reference. Do not add
+                 * the extra powered rotation used by the 90-degree left turn. */
                 junction_route_settle(r, ROUTE_SETTLE_EXIT, now, w);
                 *out = (RobotDecision){.mode = ROBOT_JUNCTION};
             } else {

@@ -15,6 +15,7 @@ it cannot change what the robot does. Barcodes are decoded on the robot
 (app_program/subsystem3/barcode_decode.h); the robot works without this page.
 """
 import argparse
+from collections import deque
 import json
 import math
 import os
@@ -29,7 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from barcode import PATTERNS, RunTracker
 from barcode_adc import AdcTracker, stop_go_scan
 from barcode_decoder import DecoderView
-from route_cards import route_cards
+from route_cards import route_config
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPLAY = 400            # recent messages replayed to a browser that connects late
@@ -50,6 +51,7 @@ class Hub:
         self.last_status = None     # latest telemetry packet, always replayed
         self.adc, self.runs, self.decoders = {}, {}, {}
         self.last_barcodes = {}     # newest display message per barcode topic
+        self.scan_packets = deque(maxlen=256)  # originals, before plotting/decimation; download only
         self.broker = {"type": "broker", "state": "connecting", "detail": ""}
 
     def _adc_message(self, robot, base):
@@ -61,6 +63,8 @@ class Hub:
     def _barcode(self, message):
         topic = message["topic"]
         robot = _robot(topic)
+        if topic.endswith(("/barcode/adc", "/barcode/decoder")) and len(message["payload"]) <= 2048:
+            self.scan_packets.append(message)  # both firmware packet types fit in 512 bytes
         try:
             packet = json.loads(message["payload"])
         except (ValueError, TypeError):
@@ -406,9 +410,13 @@ def make_handler(hub):
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(page)
+            elif self.path == "/barcode-capture.json":
+                with hub.lock:
+                    packets = list(hub.scan_packets)
+                self.json_response(200, {"version": 1, "packets": packets})
             elif self.path == "/barcode-routes":
                 try:
-                    data, status = route_cards(), 200
+                    data, status = route_config(), 200
                 except (OSError, ValueError) as error:
                     data, status = {"error": str(error)}, 500
                 self.json_response(status, data)

@@ -4,6 +4,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include "../../config/config.h" /* enforce the board's kernel object limit */
 #include <tk/tkernel.h>
 #include <tm/tmonitor.h>
 /* These telemetry tests are single-threaded. */
@@ -19,14 +20,16 @@ typedef struct {
     unsigned cap, max, used, head, tail, count, len[128];
     unsigned char data[128][TELEM_JSON_MAX];
 } TestQueue;
-static TestQueue queues[12];
+static TestQueue queues[CNF_MAX_MBFID + 1]; /* 1-based IDs */
 static unsigned queue_count, formatting_calls, snapshot_calls, network_updates;
 static UW clock_ms, clock_us;
 static BOOL snapshot_fails, network_fails;
 static RobotSnapshot test_snapshot;
 ID tk_cre_mbf(const T_CMBF *c)
 {
-    assert(++queue_count < 12 && c->maxmsz <= TELEM_JSON_MAX);
+    if (queue_count >= CNF_MAX_MBFID) return -1;
+    assert(c->maxmsz <= TELEM_JSON_MAX);
+    ++queue_count;
     queues[queue_count].cap = c->bufsz;
     queues[queue_count].max = c->maxmsz;
     return (ID)queue_count;

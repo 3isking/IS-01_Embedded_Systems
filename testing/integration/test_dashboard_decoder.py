@@ -76,7 +76,7 @@ class DecoderViewTests(unittest.TestCase):
         view.feed(decoder_message(0, [[0, 30, 500], [60, 90, 900]]), now=1.0)
         result = view.feed(decoder_message(0, [[0, 30, 500], [60, 90, 900]]), now=1.1)
         self.assertEqual([b[2] for b in result["bars"]], [0, 1])          # duplicate delivery
-        result = view.feed(decoder_message(5, [[200, 230, 500]]), now=1.2)
+        result = view.feed(decoder_message(5, [[200, 230, 500]], stream=137), now=1.2)
         self.assertIn("not received", result["notice"])
         self.assertEqual([b[2] for b in result["bars"]], [0, 1, 5])
         result = view.feed(decoder_message(0, [[10, 40, 600]]), now=1.3)    # robot rebooted
@@ -128,7 +128,8 @@ class DecoderViewTests(unittest.TestCase):
 class DisplayOnlyTests(unittest.TestCase):
     def test_web_server_accepts_no_commands(self):
         self.assertFalse(hasattr(make_handler(Hub()), "do_POST"))
-        server = dashboard.ThreadingHTTPServer(("127.0.0.1", 0), make_handler(Hub()))
+        hub = Hub()
+        server = dashboard.ThreadingHTTPServer(("127.0.0.1", 0), make_handler(hub))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         base = f"http://127.0.0.1:{server.server_address[1]}"
         try:
@@ -148,6 +149,17 @@ class DisplayOnlyTests(unittest.TestCase):
             self.assertNotRegex(html, r"(?i)manual")     # no leftover manual-control code
             self.assertNotIn('method: "POST"', html)
             self.assertIn("decoded on the robot", html)
+            self.assertIn('href="/barcode-capture.json" download=', html)
+            for _ in range(256):
+                hub.publish(message(TOPIC, BARS.encode()))
+            adc = message("robot/IS01/barcode/adc", b'{"v":2,"pv":1,"p0":42}')
+            hub.publish(adc)
+            hub.publish(message("robot/IS01/log", b"not a barcode packet"))
+            with urllib.request.urlopen(base + "/barcode-capture.json", timeout=5) as capture:
+                packets = json.load(capture)["packets"]
+            self.assertEqual(len(packets), 256)
+            self.assertEqual(packets[-2]["payload"], BARS)
+            self.assertEqual(packets[-1], adc)
         finally:
             server.shutdown()
             server.server_close()

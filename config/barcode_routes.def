@@ -1,6 +1,10 @@
-// One Code 39 character per entry. Actions: LEFT, RIGHT, AROUND, FORWARD.
-// Rebuild and flash the Pico after editing. The dashboard reads this same file.
-ROBOT_BARCODE_ROUTE('L', LEFT)
-ROBOT_BARCODE_ROUTE('R', RIGHT)
-ROBOT_BARCODE_ROUTE('U', AROUND)
-ROBOT_BARCODE_ROUTE('F', FORWARD)
+// Junction settings. Edit here, then rebuild and flash the Pico.
+// Actions: FORWARD = straight, AROUND = U-turn, LEFT, RIGHT.
+// Exactly one default: used when no mapped card is queued.
+ROBOT_JUNCTION_DEFAULT(AROUND)
+
+// Add, remove or change rows below. Use each uppercase letter A-Z at most once.
+ROBOT_BARCODE_ROUTE('A', AROUND)
+ROBOT_BARCODE_ROUTE('X', LEFT)
+ROBOT_BARCODE_ROUTE('D', RIGHT)
+ROBOT_BARCODE_ROUTE('R', FORWARD)

@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "dashboard"))
-from route_cards import card_modules, route_cards
+from route_cards import card_modules, route_config
 
 
 class RouteCardTests(unittest.TestCase):
@@ -23,20 +23,20 @@ class RouteCardTests(unittest.TestCase):
     def test_config_edit_and_validation(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "barcode_routes.def"
-            entry = "ROBOT_BARCODE_ROUTE('9', RIGHT)"
-            path.write_text("// test\n" + entry + " // comment\nROBOT_BARCODE_ROUTE(' ', AROUND)\n")
-            cards = route_cards(path)
-            self.assertEqual(cards["9"], {"action": "RIGHT", "modules": card_modules("9")})
-            self.assertEqual(cards[" "]["action"], "AROUND")
-            path.write_text(entry + "\n" + entry)
-            with self.assertRaisesRegex(ValueError, "duplicate"):
-                route_cards(path)
-            path.write_text("ROBOT_BARCODE_ROUTE('*', LEFT)\n")
-            with self.assertRaisesRegex(ValueError, "data character"):
-                route_cards(path)
-            path.write_text("ROBOT_BARCODE_ROUTE('F', SPIN)\n")
-            with self.assertRaisesRegex(ValueError, "expected"):
-                route_cards(path)
+            entry = "ROBOT_BARCODE_ROUTE('A', RIGHT)"
+            default = "ROBOT_JUNCTION_DEFAULT(LEFT)\n"
+            path.write_text(default + entry + " // comment\nROBOT_BARCODE_ROUTE('D', FORWARD)\n")
+            config = route_config(path)
+            self.assertEqual(config['default'], 'LEFT')
+            self.assertEqual(config['cards']['A'], {'action': 'RIGHT', 'modules': card_modules('A')})
+            self.assertEqual(config['cards']['D']['action'], 'FORWARD')
+            for invalid, reason in [(entry, 'Missing'), (default * 2, 'duplicate default'),
+                                    (entry + '\n' + entry, 'duplicate character'),
+                                    ("ROBOT_BARCODE_ROUTE('9', LEFT)", 'uppercase'),
+                                    ("ROBOT_BARCODE_ROUTE('F', SPIN)", 'expected')]:
+                path.write_text(invalid)
+                with self.assertRaisesRegex(ValueError, reason):
+                    route_config(path)
 
 
 if __name__ == "__main__":

@@ -217,6 +217,134 @@ static void test_uneven_bars_by_edges(void)
         }
 }
 
+/* Same bar widths as the other fixtures. Several narrow gaps stay dark
+ * even after a real drop from a neighbouring peak; other bars remain faint. */
+static void test_dark_gaps(void)
+{
+    for (int reverse = 0; reverse <= 1; ++reverse) {
+        Scene s = scene("*E*", reverse, 38, 99, 1200);
+        Robot r;
+        robot_init(&r, WHITE, BLACK, 0, 0);
+        rng_state = 510 + reverse;
+        for (double p = 0; p < s.end; p += 1.35) {
+            double v = 0;
+            for (int i = 0; i < s.bars; ++i) {
+                if (p >= s.a[i] && p < s.b[i]) v = i == 10 ? 0.48 : 1.0;
+                if (i > 0 && i < 9 && s.a[i] - s.b[i-1] == 38 && p >= s.b[i-1] && p < s.a[i]) v = 0.80;
+            }
+            feed(&r, to_raw(v, 0.007, WHITE, BLACK), p);
+        }
+        expect(&r, 'E', reverse ? -1 : 1);
+        assert(r.d.bar_seq == 15);
+    }
+    /* Two dark-gap cells: enough local contrast before the long smoothing
+     * filter, but not after it. Preserve the dip's position between peaks. */
+    Robot r;
+    robot_init(&r, WHITE, BLACK, 0, 0);
+    for (int k = 0; k < 120; ++k) {
+        double v = k < 20 || k >= 80 ? 0 : k == 48 || k == 49 ? 0.8 : 1.0;
+        feed(&r, to_raw(v, 0, WHITE, BLACK), k * BARCODE_GRID_POS);
+    }
+    assert(r.d.bar_seq == 2 && !r.frames);
+    /* Ripples on one dark patch are not a string of separate bars. */
+    robot_init(&r, WHITE, BLACK, 0, 0);
+    for (int p = 0; p < 2400; p += 2) {
+        double v = (p < 300 || p > 2000) ? 0 : (p / 40 % 2 ? 1.0 : 0.94);
+        feed(&r, to_raw(v, 0.004, WHITE, BLACK), p);
+    }
+    assert(r.d.bar_seq <= 1 && !r.frames);
+}
+
+/* Real D card. The export carries the sum of both wheels (not their 2 ms
+ * per-wheel histories). Replay at its 4 ms cadence with and without a small
+ * wheel rock that cancels in the sum. The recorded bar 8 really is long. */
+static void test_recorded_d_card(void)
+{
+    static const struct { uint16_t raw; int8_t dp; } scan[] = {
+#include "fixtures/d_card_gp28.inc"
+    };
+    for (int rock = 0; rock <= 1; ++rock) {
+        BarcodeDecoder d;
+        barcode_decode_init(&d, WHITE, BLACK);
+        int32_t p = 1902;
+        unsigned frames = 0;
+        for (unsigned i = 0; i < sizeof(scan)/sizeof(scan[0]); ++i) {
+            p += scan[i].dp;
+            int32_t left = p/2 + (rock && i%4 == 0 ? 3 : 0);
+            frames += barcode_decode_sample(&d, scan[i].raw, 4000u*i, left, p-left, true);
+        }
+        assert(!d.stream && d.bar_seq == 15 && frames == 1 && d.frame.character == 'D' && d.frame.direction == 1);
+    }
+    /* The retry must not hallucinate D if a bar is missing, or if the
+     * anomalous wide bar is stretched far beyond the measured symbol scale. */
+    for (int missing = 0; missing <= 1; ++missing) {
+        BarcodeDecoder broken;
+        barcode_decode_init(&broken, WHITE, BLACK);
+        int32_t pos = 1902, extra = 0;
+        for (unsigned i = 0; i < sizeof(scan)/sizeof(scan[0]); ++i) {
+            pos += scan[i].dp;
+            if (!missing && pos >= 3585 && pos <= 3932) extra += scan[i].dp;
+            uint16_t raw = missing && pos >= 4540 && pos <= 4630 ? WHITE : scan[i].raw;
+            int32_t centre = pos + extra;
+            barcode_decode_sample(&broken, raw, i*4000u, centre-centre/2, centre/2, true);
+        }
+        assert(!broken.frame_seq);
+    }
+    /* A wheel creeping backwards one count per sample is still a pivot,
+     * even when the centre keeps advancing. Do not join a scan across it. */
+    BarcodeDecoder d;
+    barcode_decode_init(&d, WHITE, BLACK);
+    for (int i = 0; i <= BARCODE_WHEEL_BACKLASH + 1; ++i)
+        barcode_decode_sample(&d, WHITE, i*2000u, 100-i, 100+2*i, true);
+    assert(d.stream == 1 && !d.frame_seq);
+}
+
+/* Second D pass: these are the Pico's own 15 bar measurements (stream 0,
+ * seq 1..15), not widths inferred from pixels or the averaged ADC replay. */
+static void test_recorded_thin_ink(void)
+{
+    static const BarcodeBarReport measured[] = {
+        {3171,3201,604}, {3440,3462,456}, {3660,3811,762}, {3927,4046,746}, {4159,4178,386},
+        {4302,4320,314}, {4425,4445,425}, {4540,4686,759}, {5014,5047,565}, {5152,5299,757},
+        {5394,5416,385}, {5645,5667,361}, {5786,5920,670}, {6044,6186,719}, {6289,6314,487}
+    };
+    for (int reverse = 0; reverse <= 1; ++reverse) {
+        BarcodeDecoder d = {0};
+        for (int i = 0; i < BARCODE_FRAME_BARS; ++i) {
+            BarcodeBarReport b = measured[reverse ? BARCODE_FRAME_BARS-1-i : i];
+            int32_t start = reverse ? 9500-b.end : b.start, end = reverse ? 9500-b.start : b.end;
+            d.bars[i] = (BarcodeBar){start*256/BARCODE_GRID_POS, end*256/BARCODE_GRID_POS, b.peak};
+        }
+        bd_try_frame(&d);
+        assert(d.pending && d.next.character == 'D' && d.next.direction == (reverse ? -1 : 1));
+        d.pending = false;
+        d.before = d.bars[0].start; /* no leading quiet margin */
+        bd_try_frame(&d);
+        assert(!d.pending);
+    }
+}
+
+/* Thin-ink retry isn't a D shortcut. A clean E passes; one ambiguous
+ * pair of white gaps still fails even if overall RMS is small. */
+static void test_thin_ink_gap_separation(void)
+{
+    char runs[] = "nwnnwnwnn" "n" "wnnnwwnnn" "n" "nwnnwnwnn"; /* *E* */
+    for (int ambiguous = 0; ambiguous <= 1; ++ambiguous) {
+        BarcodeDecoder d = {0};
+        int pos = 16000;
+        for (int i = 0; i < BARCODE_FRAME_RUNS; ++i) {
+            int width = (runs[i] == 'w' ? 210 : 100) + (i%2 ? 65 : -65);
+            if (ambiguous && i == 1) width = 224; /* wide space */
+            if (ambiguous && i == 3) width = 217; /* narrow space */
+            if (!(i%2)) d.bars[i/2] = (BarcodeBar){pos, pos + width*16, 800};
+            pos += width*16;
+        }
+        bd_try_frame(&d);
+        if (ambiguous) assert(!d.pending);
+        else assert(d.pending && d.next.character == 'E');
+    }
+}
+
 /* Stop-go at low duty: pauses mid-bar must not stretch anything. */
 static void test_stop_go(void)
 {
@@ -399,6 +527,10 @@ int main(void)
 {
     test_weak_spot_all_letters();
     test_faint_narrow_bars();
+    test_dark_gaps();
+    test_recorded_d_card();
+    test_recorded_thin_ink();
+    test_thin_ink_gap_separation();
     test_uneven_bars_by_edges();
     test_stop_go();
     test_inverted_polarity();

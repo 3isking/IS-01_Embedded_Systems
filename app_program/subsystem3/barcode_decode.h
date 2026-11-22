@@ -11,7 +11,7 @@
  *  1. 2 ms ADC samples are averaged onto a distance grid (BARCODE_GRID_POS
  *     encoder units, ~0.1 mm); cells the robot skipped are interpolated;
  *  2. normalised with GP28's calibration (0 white, 1000 black) and smoothed
- *     with a 7-tap binomial filter;
+ *     with a binomial filter (shorter on dark dips to preserve narrow gaps);
  *  3. alternating peaks and valleys must differ by at least `swing`, set from
  *     the measured noise. A bar is a peak, however faint: it only has to
  *     rise above white by PEAK_MIN and by more than the noise swing;
@@ -33,13 +33,15 @@
 #define BARCODE_SWING_MIN 30        /* peak/valley hysteresis, 0..1000 scale */
 #define BARCODE_SWING_MAX 150
 #define BARCODE_PEAK_MIN 50         /* a bar must reach 5% of calibrated black ... */
-#define BARCODE_VALLEY_MAX 750      /* ... and a space must lighten to 75% or less */
+#define BARCODE_VALLEY_MAX 750      /* below here the normal noise swing suffices */
+#define BARCODE_DARK_GAP_DROP 140   /* darker gap: require a 14%-of-span local drop as well */
 #define BARCODE_MIN_CONTRAST 250    /* a frame's darkest bar: paper texture is not a barcode */
 #define BARCODE_PEAK_RATIO_X10 13   /* peak fit: wide peaks >= 1.3x every narrow peak */
 #define BARCODE_EDGE_ERROR_MAX 350  /* per mille of narrow: edge-width fit */
 #define BARCODE_PEAK_ERROR_MAX 500  /* per mille of narrow: centre-gap fit */
 #define BARCODE_QUIET_NARROW 3      /* white margin before and after a frame */
 #define BARCODE_FLAT_CELLS 40       /* close a bar after ~4 mm without a new rise */
+#define BARCODE_WHEEL_BACKLASH 4    /* x4 counts from each wheel's forward high-water mark */
 #define BARCODE_MAX_STEP 40         /* encoder units per sample; more is a glitch */
 #define BARCODE_GAP_US 20000u       /* scheduling gap: never join samples across it */
 #define BARCODE_MAX_CELLS (1 << 20) /* restart a stream after ~100 m of travel */
@@ -226,8 +228,11 @@ static inline void bd_offer(BarcodeFit *best, int letter, int direction, int met
 typedef struct { int32_t total, gs, squares; } BdRunSums; /* squares <= 29 * 4096^2 */
 
 static inline void bd_fit_edges(const int32_t y[BARCODE_FRAME_RUNS], const BdRunSums *sums,
-                                int letter, int direction, uint32_t wide, BarcodeFit *best)
+                                int letter, int direction, uint32_t wide, int stretched, BarcodeFit *best)
 {
+    /* Optional retry omits ONE abnormally long payload bar from the least
+     * squares estimate. It must still classify unambiguously as wide. */
+    if (stretched >= 0 && !(wide & (1u << stretched))) return;
     int32_t total = sums->total, gs = sums->gs, g1 = 0;
     int64_t squares = sums->squares;
     for (int i = 0; i < BARCODE_FRAME_RUNS; ++i)
@@ -236,6 +241,11 @@ static inline void bd_fit_edges(const int32_t y[BARCODE_FRAME_RUNS], const BdRun
     int32_t m00 = BARCODE_FRAME_RUNS - nw, m11 = nw, m22 = BARCODE_FRAME_RUNS;
     int32_t m12 = 2 * wide_bars - nw; /* wide bars - wide spaces */
     int32_t m02 = (BARCODE_FRAME_BARS - wide_bars) - (BARCODE_FRAME_BARS - 1 - (nw - wide_bars));
+    if (stretched >= 0) {
+        int32_t omit = y[stretched]; /* wide, black */
+        total -= omit; gs -= omit; g1 -= omit; squares -= omit * omit;
+        --m11; --m12; --m22;
+    }
     /* Adjugate of M = [[m00, 0, m02], [0, m11, m12], [m02, m12, m22]]. */
     int32_t a00 = m11 * m22 - m12 * m12, a01 = m02 * m12, a02 = -m11 * m02;
     int32_t a11 = m00 * m22 - m02 * m02, a12 = -m00 * m12, a22 = m00 * m11;
@@ -245,14 +255,40 @@ static inline void bd_fit_edges(const int32_t y[BARCODE_FRAME_RUNS], const BdRun
     int32_t n1 = a01 * g0 + a11 * g1 + a12 * gs; /* wide * det */
     int32_t n2 = a02 * g0 + a12 * g1 + a22 * gs; /* bias * det */
     if (n0 < 16 * det || n0 > 4096 * det || 10 * (int64_t)n1 < 17 * (int64_t)n0 ||
-        n1 > 4 * (int64_t)n0 || 2 * (n2 < 0 ? -(int64_t)n2 : n2) > n0)
-        return;
+        n1 > 4 * (int64_t)n0 || 2 * (int64_t)n2 > n0 ||
+        (stretched < 0 ? -5 * (int64_t)n2 > 4 * (int64_t)n0 : -4 * (int64_t)n2 > 3 * (int64_t)n0)) return;
+    if (stretched >= 0) {
+        /* Stronger than RMS alone: all 29 widths, including both stars and
+         * the omitted bar, must lie clearly on the correct side of halfway. */
+        for (int i = 0; i < BARCODE_FRAME_RUNS; ++i) {
+            int32_t unbiased = y[i] * det - (i % 2 ? -n2 : n2);
+            int32_t side = 2 * unbiased - n0 - n1;
+            if (!(wide & (1u << i))) side = -side;
+            if (side < (n1 - n0) / 5) return;
+        }
+        if ((int64_t)y[stretched] * det > 3 * (int64_t)(n1 + n2)) return;
+    }
     int64_t sse = squares * det - ((int64_t)n0 * g0 + (int64_t)n1 * g1 + (int64_t)n2 * gs);
     if (sse < 0) sse = 0;
     /* RMS/narrow <= 0.35  <=>  sse * det <= 0.1225 * 29 * n0^2 */
-    if (sse * det * 400 > 1421 * (int64_t)n0 * n0) return;
+    if (sse * det * 400 > 49 * m22 * (int64_t)n0 * n0) return;
+    if (stretched < 0 && -2 * (int64_t)n2 > n0) {
+        /* The sensor can shrink black widths and expand white widths by
+         * more than half a narrow module. Only accept this extra bias when
+         * measurements independently support every bit of the template:
+         * compare ink with ink and gaps with gaps, including both stars. */
+        int32_t max_narrow[2] = {0, 0}, min_wide[2] = {4096, 4096};
+        for (int i = 0; i < BARCODE_FRAME_RUNS; ++i) {
+            int colour = i & 1;
+            if (wide & (1u << i)) {
+                if (y[i] < min_wide[colour]) min_wide[colour] = y[i];
+            } else if (y[i] > max_narrow[colour]) max_narrow[colour] = y[i];
+        }
+        /* Wide bars >= 1.5x every narrow bar, wide gaps >= 1.1x every narrow gap. */
+        if (2 * min_wide[0] < 3 * max_narrow[0] || 10 * min_wide[1] < 11 * max_narrow[1]) return;
+    }
     uint64_t ppm = bd_ratio_ppm((uint64_t)(sse * det),
-                                (uint64_t)BARCODE_FRAME_RUNS * (uint64_t)n0 * (uint64_t)n0);
+                                (uint64_t)m22 * (uint64_t)n0 * (uint64_t)n0);
     bd_offer(best, letter, direction, BARCODE_FIT_EDGES, bd_isqrt(ppm),
              (int32_t)((int64_t)n0 * BARCODE_GRID_POS / det),
              (int32_t)((int64_t)n1 * BARCODE_GRID_POS / det));
@@ -339,8 +375,27 @@ static inline void bd_try_frame(BarcodeDecoder *d)
         bd_masks(letter, &masks[1], &masks[0]);
         for (int k = 0; k < 2; ++k) {
             int direction = k ? 1 : -1;
-            if (runs_ok) bd_fit_edges(y, &sums, letter, direction, masks[k], &best);
+            if (runs_ok) bd_fit_edges(y, &sums, letter, direction, masks[k], -1, &best);
             if (gaps_ok) bd_fit_peaks(gap, squares, peak, letter, direction, masks[k], &best);
+        }
+    }
+    if (!best.method && runs_ok) {
+        int longest = 0, second = 0;
+        for (int i = 2; i < BARCODE_FRAME_RUNS; i += 2) {
+            if (y[i] > y[longest]) { second = y[longest]; longest = i; }
+            else if (y[i] > second) second = y[i];
+        }
+        if (longest >= 10 && longest <= 18 && y[longest] >= 2 * second) {
+            for (int letter = 0; letter < 26; ++letter) {
+                uint32_t f, b;
+                bd_masks(letter, &f, &b);
+                BarcodeFit candidate = {0};
+                bd_fit_edges(y, &sums, letter, 1, f, longest, &candidate);
+                if (candidate.method) { if (best.method) return; best = candidate; }
+                candidate.method = 0;
+                bd_fit_edges(y, &sums, letter, -1, b, longest, &candidate);
+                if (candidate.method) { if (best.method) return; best = candidate; }
+            }
         }
     }
     if (!best.method) return;
@@ -398,7 +453,11 @@ static inline void bd_valley(BarcodeDecoder *d, BarcodePoint v)
         d->have_pk = d->merge = false;
         return;
     }
-    if (v.v > BARCODE_VALLEY_MAX) { /* not a space: join the peaks on either side */
+    /* bd_smoothed has already seen the signal rise again by one noise swing.
+     * On a dark patch only split at a pronounced dip from the preceding peak.
+     * Don't require a blurred gap to reach an absolute shade of white. */
+    int32_t drop = d->pk.v - v.v;
+    if (v.v > BARCODE_VALLEY_MAX && (drop < BARCODE_DARK_GAP_DROP || drop < 2 * d->swing)) {
         d->merge = true;
         return;
     }
@@ -468,7 +527,8 @@ static inline void bd_smoothed(BarcodeDecoder *d, int32_t k, int32_t v)
     /* The last bar of a frame has no next rise: close it once the trace is
      * back near white, or has stayed low for BARCODE_FLAT_CELLS. */
     if (d->trend < 0 && d->have_lv && d->have_pk && !d->merge && d->pk.v >= bd_floor(d) &&
-        d->cand.v <= BARCODE_VALLEY_MAX && (v <= swing || k - d->pk_seen >= BARCODE_FLAT_CELLS)) {
+        d->cand.v <= BARCODE_VALLEY_MAX && (v <= swing ||
+        (k - d->pk_seen >= BARCODE_FLAT_CELLS && v <= d->pk.v / 2))) {
         bd_bar(d, d->lv, d->pk, d->cand);
         d->lv = d->cand;
         d->have_pk = false;
@@ -501,7 +561,15 @@ static inline void bd_push(BarcodeDecoder *d, int32_t level)
     d->noise16 += x16 > d->noise16 ? step : -step;
     if (d->noise16 < 16) d->noise16 = 16;
     int32_t y = h[0] + h[6] + 6 * (h[1] + h[5]) + 15 * (h[2] + h[4]) + 20 * h[3];
-    bd_smoothed(d, d->pushed - 4, (y + (y < 0 ? -32 : 32)) / 64);
+    y = (y + (y < 0 ? -32 : 32)) / 64;
+    /* A narrow space between strong peaks gets filled in by seven cells of
+     * smoothing. At a dark local minimum use the shorter, centred filter;
+     * keep the existing noise suppression on white and on faint bars. */
+    if (y > BARCODE_VALLEY_MAX && h[3] <= h[2] && h[3] <= h[4]) {
+        int32_t local = (h[2] + 2 * h[3] + h[4]) / 4;
+        if (local < y) y = local;
+    }
+    bd_smoothed(d, d->pushed - 4, y);
 }
 
 static inline void bd_cell(BarcodeDecoder *d, int32_t cell, int32_t level)
@@ -531,11 +599,19 @@ static inline bool barcode_decode_sample(BarcodeDecoder *d, uint16_t raw, uint32
     if (d->tracking) {
         int32_t dl = (int32_t)((uint32_t)left - (uint32_t)d->last_left);
         int32_t dr = (int32_t)((uint32_t)right - (uint32_t)d->last_right);
-        if (now_us - d->last_us > BARCODE_GAP_US || dl < 0 || dr < 0 ||
-            dl + dr > BARCODE_MAX_STEP || d->pos + dl + dr >= BARCODE_MAX_CELLS * BARCODE_GRID_POS) {
+        /* At low duty a wheel can rock back a count while the chassis still
+         * moves forward. Compare with high-water marks (not just the previous
+         * sample) so real creeping reverse motion still breaks the frame. */
+        int32_t centre = (int32_t)((uint32_t)left + (uint32_t)right - d->origin);
+        if (now_us - d->last_us > BARCODE_GAP_US || dl < -BARCODE_WHEEL_BACKLASH || dr < -BARCODE_WHEEL_BACKLASH ||
+            dl > BARCODE_MAX_STEP || dr > BARCODE_MAX_STEP || centre < d->pos - BARCODE_WHEEL_BACKLASH ||
+            centre > d->pos + BARCODE_MAX_STEP ||
+            centre >= BARCODE_MAX_CELLS * BARCODE_GRID_POS) {
             barcode_decode_break(d); /* restart from this sample */
         } else {
-            d->pos += dl + dr;
+            if (dl > 0) d->last_left = left;
+            if (dr > 0) d->last_right = right;
+            if (centre > d->pos) d->pos = centre; /* never double count the bounce back */
             int32_t cell = d->pos / BARCODE_GRID_POS;
             if (cell != d->cell) {
                 int32_t avg = (int32_t)((d->acc_sum + d->acc_n / 2) / d->acc_n);
@@ -547,13 +623,13 @@ static inline bool barcode_decode_sample(BarcodeDecoder *d, uint16_t raw, uint32
     }
     if (!d->tracking) {
         d->tracking = true;
+        d->last_left = left;
+        d->last_right = right;
         d->origin = (uint32_t)left + (uint32_t)right;
         d->pos = d->cell = 0;
         d->acc_sum = d->acc_n = 0;
     }
     d->last_us = now_us;
-    d->last_left = left;
-    d->last_right = right;
     d->acc_sum += raw & 0x0FFFu;
     if (++d->acc_n >= 65536u) { /* standing still: keep the average, bound the sum */
         d->acc_sum /= 2;

@@ -87,9 +87,9 @@ samples (nominally 2 ms apart). Separate left/right hits and a single both-black
 flash do not authorize junction entry. It retains a confirmed match for 40 ms so the motor loop can see it
 between samples. Normal drive enters each junction by `ROBOT_ROUTE_ENTRY_MM`
 (70 mm), then executes the queued instruction. With no instruction, it uses
-`ROBOT_JUNCTION_DEFAULT_ACTION` in `app_program/robot_config.h`, currently
-`ROUTE_RIGHT` for repeated 90° right turns. Set it to `ROUTE_LEFT`, `ROUTE_AROUND`
-(U-turn), or `ROUTE_FORWARD` and rebuild to change the fallback. Queued instructions
+`ROBOT_JUNCTION_DEFAULT(FORWARD)` in `config/barcode_routes.def` to drive
+straight through. Change that row to `LEFT`, `RIGHT`, or `AROUND` (U-turn)
+and rebuild to change the fallback. Queued instructions
 still override it for one junction. Left/right pivot 90°; straight adds `ROBOT_ROUTE_EXIT_MM`
 (30 mm) to the entry without pivoting. After success the robot resumes following.
 Set `ROBOT_JUNCTION_STOP_ONLY=1` to restore the previous entry-and-hold behaviour.
@@ -100,16 +100,17 @@ with the line between the sensors. Tune `ROBOT_ROUTE_ENTRY_MM` to place the
 wheel axle at the crossbar centre, accounting for coasting at the approach speed.
 
 Left turns and U-turns (whether configured as the fallback or instructed) start
-at 24% nominal pivot duty, then sweep at 18% for the exit tape. A left turn
-starts scanning at an estimated 55° and stops searching at 125°; a U-turn
-starts at 145° to clear the side branches and stops searching at 215°.
+at 24% nominal pivot duty. A left turn scans at 18% from an estimated 55°
+up to 125°. A U-turn clears the side branches at an estimated 145°, then
+sweeps at 16%, cutting pivot power by an estimated 188° even if tape was missed.
+These are encoder limits, not guarantees of chassis angle after coasting.
 The IR task remembers the side and time of a tape edge between motor ticks.
 During the leftward pivot, GP26 (left) normally crosses first. Instead of
 braking at first contact, the robot sweeps until the tape clears a sensor or
 GP27 (right) sees it. Blank floor without a recent edge does not qualify.
-It continues in the same direction for an estimated 4° at 15% duty
-(`ROBOT_UTURN_OVERSHOOT_MDEG`), capped by the existing search angle and
-timeout. It then settles without reverse trim. In normal drive the robot
+On that IR reference the U-turn cuts pivot power immediately. Only a 90°
+left turn continues for an estimated 4° at 15% duty (`ROBOT_LEFT_OVERSHOOT_MDEG`),
+capped by the existing search angle and timeout. Both settle without reverse trim. In normal drive the robot
 makes a short forward wiggle without first needing a centred reading:
 right arc (left wheel up to 16 mm), then left arc (right wheel up to 32 mm),
 with the inner wheel unpowered. The first live one-sided black reading with a
@@ -250,8 +251,11 @@ Build and flash with `bash tools/vscode/build.sh NET=lwip MQTT=1` as above.
 ## Barcode junction instructions
 
 Edit [`config/barcode_routes.def`](../config/barcode_routes.def). The default
-map is `L` → left, `R` → right, `U` → U-turn, `F` → forward. Use unique basic
-Code 39 data characters (`A–Z`, `0–9`, space or `- . $ / + %`). For example:
+map is `D` → U-turn, `X` → left, `Y` → right, `Z` → straight. To check decoding
+without telemetry, run a junction with no card (straight), then repeat with the
+D card before the junction (U-turn). A later junction with no new card should
+again be straight. `Z` is indistinguishable from no read by motion alone.
+Use a single Code 39 letter (`A–Z`) supported by the on-board decoder. For example:
 
 ```c
 ROBOT_BARCODE_ROUTE('A', RIGHT)
@@ -265,12 +269,12 @@ whereas the team robot's GP6/GP7 wiring requires `S5_BENCH=0` and a rebuild.
 Route execution does not need Wi-Fi or MQTT. See the
 [dashboard test card](../tools/dashboard/README.md#barcode-instruction-cards).
 
-GP28 must read a complete single-character frame (e.g. `*L*`, without a
+GP28 must read a complete single-character frame (e.g. `*D*`, without a
 checksum), in either direction, with a white margin of at least 3 narrow widths
 before and after. The on-robot decoder (`app_program/subsystem3/barcode_decode.h`)
 uses wheel distance instead of wall time so short pauses don't stretch bars.
 Keep GP28 calibrated and its barcode below the sensor at the right height.
-Confirmed scans also log `BARCODE: *L* read forward, ...` on USB serial and are
+Confirmed scans also log `BARCODE: *D* read forward, ...` on USB serial and are
 published on `robot/IS01/barcode/decoder` for the dashboard to display. Nothing
 on the dashboard can trigger or change an instruction.
 

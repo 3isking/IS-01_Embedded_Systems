@@ -5,7 +5,9 @@ from pathlib import Path
 from barcode import CODE39_PATTERNS
 
 ROUTE_CONFIG = Path(__file__).resolve().parents[2] / "config" / "barcode_routes.def"
-ENTRY = re.compile(r"ROBOT_BARCODE_ROUTE\(\s*'(.)'\s*,\s*(LEFT|RIGHT|AROUND|FORWARD)\s*\)")
+ACTION = r"(LEFT|RIGHT|AROUND|FORWARD)"
+DEFAULT = re.compile(r"ROBOT_JUNCTION_DEFAULT\(\s*" + ACTION + r"\s*\)")
+ENTRY = re.compile(r"ROBOT_BARCODE_ROUTE\(\s*'([A-Z])'\s*,\s*" + ACTION + r"\s*\)")
 
 
 def card_modules(character):
@@ -18,17 +20,25 @@ def card_modules(character):
     return "0" * 12 + "0".join(symbols) + "0" * 12
 
 
-def route_cards(path=ROUTE_CONFIG):
-    cards = {}
+def route_config(path=ROUTE_CONFIG):
+    default, cards = None, {}
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         line = line.split("//", 1)[0].strip()
         if not line:
             continue
+        fallback = DEFAULT.fullmatch(line)
+        if fallback:
+            if default is not None:
+                raise ValueError(f"Line {number}: duplicate default action")
+            default = fallback.group(1)
+            continue
         entry = ENTRY.fullmatch(line)
         if not entry:
-            raise ValueError(f"Line {number}: expected ROBOT_BARCODE_ROUTE('X', ACTION)")
+            raise ValueError(f"Line {number}: expected a default action or an uppercase A-Z barcode route")
         char, action = entry.groups()
         if char in cards:
             raise ValueError(f"Line {number}: duplicate character {char!r}")
         cards[char] = {"action": action, "modules": card_modules(char)}
-    return cards
+    if default is None:
+        raise ValueError("Missing ROBOT_JUNCTION_DEFAULT(ACTION)")
+    return {"default": default, "cards": cards}

@@ -172,14 +172,17 @@ input, button, select { font: inherit; color: var(--ink); background: var(--surf
 
   <section class="card">
     <h2>Barcode · raw GP28 ADC trace</h2>
+    <div class="sub">Last confirmed letter from the Pico</div>
+    <div class="big" id="adLetter" role="status">Waiting for decoder</div>
     <div class="sub" id="adNotice">Waiting for raw ADC telemetry (robot/IS01/barcode/adc).</div>
     <div class="sub" id="adMeta"></div>
+    <a href="/barcode-capture.json" download="barcode-capture.json">Download recent scan data</a>
     <svg id="adTrace" viewBox="0 0 1000 140" preserveAspectRatio="none" role="img"
          aria-label="GP28 darkness over time with the robot's bars"
          style="width:100%;height:140px;border:1px solid var(--line);margin-top:8px"></svg>
     <div class="sub">Darkness over the last ~16 s on the robot's calibration: bottom line white, top line black.
       Shaded: the bars the robot's decoder found, placed on the trace by wheel position (hover for width and peak).
-      Dashed: the fixed 0.55 / 0.50 thresholds behind the raw timings below.</div>
+      Dashed: 0.55 / 0.50 for the raw timing strip only. The letter decoder separates bars by local peaks and dips, not these lines.</div>
   </section>
 
   <section class="card">
@@ -417,15 +420,16 @@ async function setupRouteTest() {
   const print = $("routePrintButton"), preview = $("routeSim"), svg = $("routeCard");
   try {
     const response = await fetch("/barcode-routes", {cache: "no-store"});
-    const cards = await response.json();
-    if (!response.ok) throw new Error(cards.error || `HTTP ${response.status}`);
+    const config = await response.json();
+    if (!response.ok) throw new Error(config.error || `HTTP ${response.status}`);
+    const cards = config.cards, fallback = ROUTE_ACTION[config.default];
     for (const [char, card] of Object.entries(cards)) select.add(new Option(
       `${routeLabel(char)} — ${ROUTE_ACTION[card.action]}`, char));
-    if (!select.options.length) { preview.textContent = "No characters mapped."; return; }
+    if (!select.options.length) { preview.textContent = `No cards mapped. No-card junction: ${fallback}.`; return; }
     let queued = null;
     function showCard() {
       queued = null;
-      next.disabled = true;
+      next.disabled = false;
       const char = select.value, {action, modules} = cards[char];
       svg.setAttribute("viewBox", `0 0 ${modules.length} 12`);
       svg.setAttribute("width", `${2.5 * modules.length}mm`);
@@ -434,7 +438,7 @@ async function setupRouteTest() {
       for (const [x, bit] of [...modules].entries()) if (bit === "1")
         svg.append(svgEl("rect", {x, y: 0, width: 1, height: 12, fill: "#000"}));
       $("routeCaption").textContent = `Scan left to right →   *${routeLabel(char)}* · ${ROUTE_ACTION[action]}`;
-      preview.textContent = "Simulate a scan, then a junction. No robot connection required.";
+      preview.textContent = `No-card junction: ${fallback}. Simulate a scan to override it once.`;
     }
     select.addEventListener("change", showCard);
     scan.addEventListener("click", () => {
@@ -444,10 +448,9 @@ async function setupRouteTest() {
       preview.textContent = `Simulated scan: ${routeLabel(queued)} → ${ROUTE_ACTION[cards[queued].action]}. Waiting for the next junction.`;
     });
     next.addEventListener("click", () => {
-      if (queued === null) return;
-      preview.textContent = `Simulated junction: enter the junction → ${ROUTE_ACTION[cards[queued].action]}. Instruction consumed.`;
+      preview.textContent = queued === null ? `Simulated junction (no card): ${fallback}.` :
+        `Simulated junction: enter the junction → ${ROUTE_ACTION[cards[queued].action]}. Instruction consumed.`;
       queued = null;
-      next.disabled = true;
     });
     print.addEventListener("click", () => window.print());
     select.disabled = scan.disabled = print.disabled = false;
@@ -496,6 +499,11 @@ function renderDecoder() {
 function onDecoder(d, live, stamp) {
   decoder = d;
   const last = d.frames[0];
+  // A bar (or a threshold crossing) is not a decoded character. Show only a
+  // confirmed frame, with its receive time so an older read is identifiable.
+  const result = last ? `${last.char} · received ${new Date(last.rx * 1000).toLocaleTimeString()}`
+                      : d.bars.length ? "Bars detected · no confirmed letter yet" : "No confirmed letter yet";
+  if ($("adLetter").textContent !== result) $("adLetter").textContent = result;
   if (last && last.rx !== lastFrameRx) {
     if (live) addRow($("events"), `Robot read barcode ${last.char} (${last.direction}, ${last.fit} fit, ` +
       `error ${(last.error * 100).toFixed(1)}% of narrow)`, "", stamp);
