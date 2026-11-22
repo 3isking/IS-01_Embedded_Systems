@@ -107,8 +107,10 @@
  * The U-turn slows near the return line and coasts without extra powered overshoot. */
 #define ROBOT_LEFT_ALIGN_START_MDEG 55000
 #define ROBOT_LEFT_ALIGN_LIMIT_MDEG 125000
-#define ROBOT_UTURN_ALIGN_START_MDEG 145000
-#define ROBOT_UTURN_ALIGN_LIMIT_MDEG 188000 /* total pivot from entry, not extra sweep */
+/* Nominal encoder angles: look for an early return after the side arm,
+ * but leave enough travel to reach the ordinary 180-degree return. */
+#define ROBOT_UTURN_ALIGN_START_MDEG 115000
+#define ROBOT_UTURN_ALIGN_LIMIT_MDEG 188000 /* total travel, not an extra sweep */
 #define ROBOT_UTURN_ALIGN_DUTY 16
 #define ROBOT_BRANCH_ALIGN_DUTY 18 /* left/right 90-degree turns */
 #define ROBOT_LEFT_OVERSHOOT_MDEG 4000 /* left turn only, after IR confirms tape */

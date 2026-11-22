@@ -77,9 +77,7 @@ void motor_task(INT stacd, void *exinf)
     UW last = robot_now_ms(), max_gap = 0, misses = 0;
     bool commanded_motion = false, armed = false;
     uint8_t last_mode = 0xff;
-#if APP_IR_JUNCTION
-    uint8_t last_route_stage = ROUTE_IDLE;
-#endif
+    uint8_t last_route_stage = ROUTE_IDLE; /* JUNCTION: stage log, every build */
     W previous_left = 0, previous_right = 0;
     UW previous_encoder_ms = last, last_encoder_log = last;
     BOOL encoder_previous_valid = FALSE;
@@ -327,14 +325,17 @@ void motor_task(INT stacd, void *exinf)
                 decision = (RobotDecision){0, 0, ROBOT_FAULT_STOP, ROBOT_FAULT_MOTOR};
             }
         } else motor_stop();
-#if APP_IR_JUNCTION
+        /* Announce only an admitted U-turn pivot, not entry, wiggle or following.
+         * The final stop/scan/blocked interlock above remains unconditional for junctions. */
+        robot_uturn_pivot_set(junction_uturn_pivot(&control.route));
+        /* Log every stage change (incl. ABORTED) so a stuck manoeuvre shows
+         * which check gave up. Stage changes are rare: a few per junction. */
         if (control.route.status.stage != last_route_stage) {
             last_route_stage = control.route.status.stage;
             diagnostic_send(&(RobotDiagnostic){.kind = DIAG_JUNCTION_PHASE,
                 .data.value = {last_route_stage, control.route.status.action, decision.mode,
                                decision.left_duty, decision.right_duty, enc.valid}});
         }
-#endif
         if (ROBOT_MOTION_TEST && motion_test.phase != last_test_phase) {
             diagnostic_send(&(RobotDiagnostic){.kind = DIAG_MOTION_PHASE,
                 .data.value = {motion_test.phase, motion_test.reason,

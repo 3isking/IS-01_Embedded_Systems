@@ -44,8 +44,8 @@ BOOL diagnostic_send(const RobotDiagnostic *r)
 
 static const char *range_name(W state)
 {
-    static const char *const names[] = {"INIT", "CLEAR", "BLOCKED", "FAULT"};
-    return state >= 0 && state < 4 ? names[state] : "?";
+    static const char *const names[] = {"INIT", "CLEAR", "BLOCKED", "FAULT", "PIVOT"};
+    return state >= 0 && (unsigned)state < sizeof(names) / sizeof(*names) ? names[state] : "?";
 }
 static void print_record(const RobotDiagnostic *r)
 {

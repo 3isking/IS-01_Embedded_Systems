@@ -201,7 +201,12 @@ RobotDecision robot_control_with_wheels(RobotControl *c, const RobotSnapshot *s,
         return stopped(ROBOT_JUNCTION, 0); /* completed or interrupted: no turn or restart */
     }
 #endif
-    if (s->range.state != ROBOT_RANGE_CLEAR) {
+    /* PIVOT is a healthy off-axis echo, never a forward all-clear. Only
+     * rotation or stationary post-turn settling may use it. */
+    bool pivot_echo = range_valid && s->range.state == ROBOT_RANGE_PIVOT &&
+        (junction_uturn_pivot(&c->route) ||
+         (c->route.status.action == ROUTE_AROUND && c->route.status.stage == ROUTE_SETTLE_EXIT));
+    if (s->range.state != ROBOT_RANGE_CLEAR && !pivot_echo) {
         c->obstacle = true;
         junction_route_interrupt(&c->route);
         return stopped(ROBOT_OBSTACLE_HOLD, 0);
@@ -221,7 +226,7 @@ RobotDecision robot_control_with_wheels(RobotControl *c, const RobotSnapshot *s,
     }
 #if ROBOT_JUNCTION_AVAILABLE
     RobotDecision route_decision;
-    if (junction_route_step(c, &s->line, wheels, now, new_junction, &route_decision))
+    if (junction_route_step(c, &s->line, &s->range, wheels, now, new_junction, &route_decision))
         return route_decision;
 #endif
     int16_t prev_error = c->last_error;

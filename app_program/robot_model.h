@@ -25,7 +25,8 @@ enum {
 };
 enum { ROBOT_LINE_INIT, ROBOT_LINE_FOUND, ROBOT_LINE_LOST,
        ROBOT_LINE_AMBIGUOUS, ROBOT_LINE_FAULT };
-enum { ROBOT_RANGE_INIT, ROBOT_RANGE_CLEAR, ROBOT_RANGE_BLOCKED, ROBOT_RANGE_FAULT };
+enum { ROBOT_RANGE_INIT, ROBOT_RANGE_CLEAR, ROBOT_RANGE_BLOCKED, ROBOT_RANGE_FAULT,
+       ROBOT_RANGE_PIVOT }; /* healthy echo, not a forward clearance measurement */
 
 typedef struct {
     uint32_t timestamp_ms;

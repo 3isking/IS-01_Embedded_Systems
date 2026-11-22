@@ -9,6 +9,12 @@ static inline bool junction_uses_ir_snap(uint8_t action)
     return action == ROUTE_LEFT || action == ROUTE_RIGHT || action == ROUTE_AROUND;
 }
 
+static inline bool junction_uturn_pivot(const RobotRoute *r)
+{
+    return r->status.action == ROUTE_AROUND &&
+        (r->status.stage == ROUTE_TURN || r->status.stage == ROUTE_ALIGN_UTURN);
+}
+
 static inline bool junction_route_wiggling(const RobotRoute *r)
 {
     return r->status.stage == ROUTE_WIGGLE_RIGHT || r->status.stage == ROUTE_WIGGLE_LEFT;
@@ -237,7 +243,7 @@ static inline bool junction_wiggle_step(RobotControl *c, const RobotLine *line,
  * true when the manoeuvre owns the decision; false leaves ordinary following.
  * Both-black is the existing junction marker; a single-sensor edge isn't one. */
 static inline bool junction_route_step(RobotControl *c, const RobotLine *line,
-                                      const RobotWheels *w, uint32_t now, bool new_junction,
+                                      const RobotRange *range, const RobotWheels *w, uint32_t now, bool new_junction,
                                       RobotDecision *out)
 {
     RobotRoute *r = &c->route;
@@ -302,6 +308,9 @@ static inline bool junction_route_step(RobotControl *c, const RobotLine *line,
         }
         if (now - r->still_since < ROBOT_ROUTE_SETTLE_MS) return true;
         if (r->status.stage == ROUTE_SETTLE_EXIT) {
+            /* Never start a forward arc on a side echo or a pre-turn CLEAR. */
+            if (r->status.action == ROUTE_AROUND && (range->state != ROBOT_RANGE_CLEAR ||
+                now - range->timestamp_ms >= now - r->still_since)) return true;
             if (!junction_uses_ir_snap(r->status.action))
                 return junction_route_finish(c, line, now, out);
 #if APP_IR_JUNCTION

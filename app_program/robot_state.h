@@ -9,6 +9,8 @@ UB robot_stop_latched(void);          /* hard latches + current sensor stop requ
 BOOL robot_scan_active(void);        /* motor inhibit while sensor faces sideways */
 void robot_scan_begin(void);         /* ultrasonic owner only */
 void robot_scan_end(void);           /* only after sensor is centred */
+BOOL robot_uturn_pivot_active(void); /* only the powered in-place junction U-turn phases */
+void robot_uturn_pivot_set(BOOL active); /* motor task owns this flag */
 BOOL robot_bypass_active(void);      /* motor task is driving around an obstacle */
 void robot_bypass_set(BOOL active);  /* motor task only; ultrasonic defers scans */
 BOOL robot_range_blocked(void);       /* lock-free read of current obstacle hold */

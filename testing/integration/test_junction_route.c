@@ -185,8 +185,8 @@ static void test_manoeuvre(uint8_t ch, uint8_t action)
         assert(c.route.status.stage == ROUTE_TURN);
         int left_dir = action == ROUTE_RIGHT ? 1 : -1;
         assert(d.left_duty == left_dir * ROBOT_ROUTE_TURN_DUTY && d.right_duty == -d.left_duty);
-        /* Present the tape early/late relative to the nominal encoder angle. */
-        int angle = action == ROUTE_AROUND ? (ch ? 165000 : ROBOT_UTURN_ALIGN_LIMIT_MDEG - 1000) :
+        /* Cover an unusually early return and a normal, slightly late return. */
+        int angle = action == ROUTE_AROUND ? (ch ? 120000 : 185000) :
                     action == ROUTE_LEFT ? (ch ? 75000 : 105000) : 90000;
         w.left += left_dir * encoder_turn_target_counts(angle, LEFT_ENCODER_COUNTS_PER_REV);
         w.right -= left_dir * encoder_turn_target_counts(angle, RIGHT_ENCODER_COUNTS_PER_REV);
@@ -203,6 +203,17 @@ static void test_manoeuvre(uint8_t ch, uint8_t action)
                 .valid = true};
             both_stopped(step(&missing_line, &s, &limit, now + 10), ROBOT_LINE_WAIT);
             assert(missing_line.route.status.stage == ROUTE_ABORTED);
+            RobotControl rotating = c;
+            s.range.state = ROBOT_RANGE_PIVOT;
+            s.range.distance_cm = 6; /* healthy side echo is NOT a forward clearance */
+            d = step(&rotating, &s, &w, now + 10);
+            if (action == ROUTE_AROUND) {
+                assert(d.mode == ROBOT_JUNCTION && d.left_duty == -sweep && d.right_duty == sweep);
+                s.range.error = 1;
+                both_stopped(step(&rotating, &s, &w, now + 20), ROBOT_FAULT_STOP);
+                s.range.error = 0;
+            } else both_stopped(d, ROBOT_OBSTACLE_HOLD);
+            s.range.distance_cm = 100;
             RobotControl interrupted = c;
             s.range.state = ROBOT_RANGE_BLOCKED;
             both_stopped(step(&interrupted, &s, &w, now + 10), ROBOT_OBSTACLE_HOLD);
@@ -251,6 +262,15 @@ static void test_manoeuvre(uint8_t ch, uint8_t action)
         s.line.black_mask = 0;
         s.line.error = 0;
         s.line.edge_mask = 0; /* no retained tape evidence required after the overshoot */
+        if (action == ROUTE_AROUND) {
+            s.range.state = ROBOT_RANGE_PIVOT;
+            both_stopped(step(&c, &s, &w, now += ROBOT_ROUTE_SETTLE_MS), ROBOT_JUNCTION);
+            assert(c.route.status.stage == ROUTE_SETTLE_EXIT);
+            RobotControl blocked_exit = c;
+            s.range.state = ROBOT_RANGE_BLOCKED;
+            both_stopped(step(&blocked_exit, &s, &w, now + 10), ROBOT_OBSTACLE_HOLD);
+            s.range.state = ROBOT_RANGE_CLEAR;
+        }
         d = step(&c, &s, &w, now += ROBOT_ROUTE_SETTLE_MS);
         {
             bool cw = action == ROUTE_RIGHT;

@@ -27,6 +27,7 @@
 
 /* Obstacle state (also reflected in flg_obstacle bits) */
 #define S5_ST_INIT		0	/* no decision yet: treat as not clear */
+#define S5_ST_PIVOT             4       /* off-axis U-turn ping, NOT forward clearance */
 #define S5_ST_CLEAR		1
 #define S5_ST_BLOCKED		2
 #define S5_ST_FAULT		3	/* sensor not answering: treat as STOP */

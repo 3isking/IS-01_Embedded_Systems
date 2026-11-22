@@ -101,9 +101,15 @@ wheel axle at the crossbar centre, accounting for coasting at the approach speed
 
 Left turns and U-turns (whether configured as the fallback or instructed) start
 at 24% nominal pivot duty. A left turn scans at 18% from an estimated 55°
-up to 125°. A U-turn clears the side branches at an estimated 145°, then
-sweeps at 16%, cutting pivot power by an estimated 188° even if tape was missed.
+up to 125°. A U-turn starts looking for return tape at 115° on the nominal
+encoder model, past the side arm. It sweeps at 16%, cuts pivot power on
+return tape, and aborts at 188° if it misses.
 These are encoder limits, not guarantees of chassis angle after coasting.
+During the in-place U-turn only, valid ultrasonic pings are marked `PIVOT`:
+side echoes do not trigger obstacle holds or servo scans, but sensor faults
+and stale data still stop the robot. After the pivot the robot stays still
+until fresh forward readings qualify as CLEAR. Entry, forward wiggles and
+other turns retain normal obstacle protection. Keep the pivot footprint clear.
 The IR task remembers the side and time of a tape edge between motor ticks.
 During the leftward pivot, GP26 (left) normally crosses first. Instead of
 braking at first contact, the robot sweeps until the tape clears a sensor or

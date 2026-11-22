@@ -63,6 +63,7 @@ void robot_set_armed(void) {}
 void robot_request_stop(UB cause) { stop_bits |= cause; }
 UB robot_stop_latched(void) { return stop_bits; }
 BOOL robot_scan_active(void) { return FALSE; }
+void robot_uturn_pivot_set(BOOL active) { (void)active; }
 BOOL robot_bypass_active(void) { return bypass_flag; }
 void robot_bypass_set(BOOL active) { bypass_flag = active; }
 void motor_stop(void) { physical_left = physical_right = 0; }

@@ -294,7 +294,7 @@ LOCAL void publish(UH code, UB state, UB err, UW echo_us, UW t_ms)
 LOCAL void set_state_flag(UB state)
 {
 	UINT bit = (state == S5_ST_CLEAR)   ? S5_FLG_CLEAR :
-		   (state == S5_ST_BLOCKED) ? S5_FLG_BLOCKED : S5_FLG_FAULT;
+		   (state == S5_ST_BLOCKED || state == S5_ST_PIVOT) ? S5_FLG_BLOCKED : S5_FLG_FAULT;
 
 	/* Set the new bit first, then clear the others: a task polling
 	   S5_FLG_STOP never sees "no bit" during a CLEAR->BLOCKED change. */
@@ -415,7 +415,9 @@ EXPORT void us_task(INT stacd, void *exinf)
 		r.rise_us  = 0;
 		r.dist_mm  = 0;
 		t_start_us = us_time_us();
+		BOOL pivot_ping = robot_uturn_pivot_active();
 		er = us_measure(&r);
+		pivot_ping = pivot_ping || robot_uturn_pivot_active(); /* ping straddling a turn is off-axis too */
 		t_end_us = us_time_us();
 		us = (UW)(t_end_us - t_start_us);
 		s5_timing.pings++;
@@ -445,6 +447,13 @@ EXPORT void us_task(INT stacd, void *exinf)
 				win_i = 0;		/* refill the prefix used by median */
 			}
 			clear_run = 0;			/* never move towards CLEAR */
+		} else if (pivot_ping) {
+			/* Healthy side echo: report its distance without declaring either a
+			 * forward obstacle (which starts a servo scan) or a clear path. */
+			last_valid_ms = now.lo;
+			filt = code;
+			new_state = S5_ST_PIVOT;
+			win_n = win_i = clear_run = 0;
 		} else {
 			if ((UW)(now.lo - last_valid_ms) > s5_timing.valid_gap_ms_max) {
 				s5_timing.valid_gap_ms_max = (UW)(now.lo - last_valid_ms);
@@ -469,7 +478,7 @@ EXPORT void us_task(INT stacd, void *exinf)
 				/* hysteresis band: keep CLEAR/BLOCKED as is,
 				   but never stay in INIT/FAULT on a close object */
 				clear_run = 0;
-				if (state == S5_ST_INIT || state == S5_ST_FAULT) {
+				if (state == S5_ST_INIT || state == S5_ST_FAULT || state == S5_ST_PIVOT) {
 					new_state = S5_ST_BLOCKED;
 				}
 			}

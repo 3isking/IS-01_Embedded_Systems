@@ -9,6 +9,7 @@ static volatile ID motor_task_id;
 static volatile BOOL armed; /* sensor-triggered latches apply only once running */
 static volatile BOOL range_blocked;
 static volatile BOOL scan_active;
+static volatile BOOL uturn_pivot;
 static volatile BOOL bypass_active;
 static RobotSnapshot state;
 /* Healthy samples normally have nothing to withdraw. Avoid a kernel event-
@@ -75,6 +76,7 @@ ER robot_state_init(void)
         .faults = ROBOT_FAULT_NETWORK | ROBOT_FAULT_TERRAIN};
     range_blocked = FALSE;
     scan_active = FALSE;
+    uturn_pivot = FALSE;
     bypass_active = FALSE;
     sensor_requests = 0;
     f.flgatr = TA_TFIFO | TA_WMUL;
@@ -94,6 +96,8 @@ void robot_scan_begin(void)
     if (tid > 0 && tid != tk_get_tid()) tk_wup_tsk(tid);
 }
 void robot_scan_end(void) { scan_active = FALSE; }
+BOOL robot_uturn_pivot_active(void) { return uturn_pivot; }
+void robot_uturn_pivot_set(BOOL active) { uturn_pivot = active; }
 BOOL robot_bypass_active(void) { return bypass_active; }
 void robot_bypass_set(BOOL active) { bypass_active = active; }
 

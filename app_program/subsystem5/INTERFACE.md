@@ -56,7 +56,7 @@ Copies under S5's mutex (`TA_INHERIT`, 5 ms bounded wait). Returns `E_OK`, `E_PA
 | Field | Type | Meaning |
 |---|---|---|
 | `dist_cm` | UH (9 bits used) | cm, median of the last 3 valid readings, 1–510. **0 = bad reading**, **511 = nothing in range** (Tribunal 1, CR1) |
-| `state` | UB | `S5_ST_INIT` 0, `CLEAR` 1, `BLOCKED` 2, `FAULT` 3 |
+| `state` | UB | `S5_ST_INIT` 0, `CLEAR` 1, `BLOCKED` 2, `FAULT` 3, `PIVOT` 4 (off-axis U-turn ping; IF-S5-01 reports BLOCKED, not clearance) |
 | `err` | UB | reason for the last reading: 0 ok, 1 no echo, 2 echo stuck high, 3 out of range, 4 timer, 5 ambiguous echo/glitch |
 | `echo_us` | UW | raw echo time in µs (0 if none) — kept 32-bit, Tribunal 1 |
 | `t_ms` | UW | `tk_get_tim()` low word when measured; age = now − `t_ms` |

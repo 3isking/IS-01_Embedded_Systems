@@ -106,6 +106,7 @@ EXPORT void subsystem5_test(void)
 	TEST_CHECK("S5-U07", one_bit_set(rflg.flgptn) &&
 		   ((r.state == S5_ST_CLEAR   && (rflg.flgptn & S5_FLG_CLEAR))   ||
 		    (r.state == S5_ST_BLOCKED && (rflg.flgptn & S5_FLG_BLOCKED)) ||
+		    (r.state == S5_ST_PIVOT   && (rflg.flgptn & S5_FLG_BLOCKED)) ||
 		    (r.state == S5_ST_FAULT   && (rflg.flgptn & S5_FLG_FAULT))),
 		   "flg_obstacle has one bit set and it matches S5_RANGE.state");
 

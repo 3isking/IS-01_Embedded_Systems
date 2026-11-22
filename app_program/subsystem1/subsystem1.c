@@ -24,7 +24,7 @@ static void nav_status_task(INT stacd, void *exinf)
         "BYPASSING", "JUNCTION", "JUNCTION_DONE"
     };
     static const char *const lines[] = {"INIT", "FOUND", "LOST", "BOTH_BLACK", "FAULT"};
-    static const char *const ranges[] = {"INIT", "CLEAR", "BLOCKED", "FAULT"};
+    static const char *const ranges[] = {"INIT", "CLEAR", "BLOCKED", "FAULT", "PIVOT"};
     tm_printf((UB*)"FIRMWARE: lightweight-telemetry-v5 encoder-bypass-option built %s %s debug=%u sample=%u ms\n",
               __DATE__, __TIME__, (UINT)ROBOT_BARCODE_DEBUG, (UINT)ROBOT_LINE_PERIOD_MS);
 #if APP_IR_JUNCTION && !ROBOT_JUNCTION_STOP_ONLY
