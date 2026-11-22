@@ -197,8 +197,54 @@ static void test_steering_observation(void)
     }
 }
 
+static void test_high_hump_base(void)
+{
+    RobotControl c = started();
+    RobotSnapshot s = healthy(3000);
+    uint32_t now = 3000;
+    int high = ROBOT_HIGH_HUMP_ENTER_MM;
+    s.terrain = (TerrainTelemetry){.timestamp_ms = now, .height_mm = high-1, .peak_mm = high-1,
+                                  .state = TERRAIN_ASCENDING, .flags = TERRAIN_VALID};
+    assert(step(&c, &s, now).right_duty == ROBOT_BASE_DUTY);
+    s.terrain.height_mm = s.terrain.peak_mm = high;
+    for (int i = 0; i < 10; ++i) {
+        s.terrain.timestamp_ms = now;
+        RobotDecision d = step(&c, &s, now);
+        assert(d.left_duty == ROBOT_HIGH_HUMP_DUTY && d.right_duty == ROBOT_HIGH_HUMP_DUTY);
+        s.terrain.state = TERRAIN_CREST; /* full assist from first detection through the plateau */
+        s.terrain.height_mm = high - 1;
+        now += 20;
+    }
+    s.terrain.timestamp_ms = now;
+    for (int sign = -1; sign <= 1; sign += 2) {
+        RobotControl bend = c;
+        bend.junction_probe = true;
+        bend.junction_probe_since = now - ROBOT_IR_JUNCTION_OBSERVE_MS;
+        s.line.error = sign * ROBOT_STEER_DIRECTION * (ROBOT_SHARP_ERROR - 1);
+        RobotDecision d = step(&bend, &s, now);
+        int outer = sign > 0 ? d.left_duty : d.right_duty;
+        int inner = sign > 0 ? d.right_duty : d.left_duty;
+        assert(outer <= 100 && inner > 0 && outer - inner == 2 * ROBOT_STEER_MIN_DUTY);
+    }
+    s.line.error = 0;
+    s.terrain.height_mm = high - ROBOT_HIGH_HUMP_DROP_MM;
+    assert(step(&c, &s, now).right_duty == ROBOT_BASE_DUTY);
+    s.terrain.height_mm = high;
+    assert(step(&c, &s, now+10).right_duty == ROBOT_BASE_DUTY); /* rebound on cleared hump */
+    s.terrain.state = TERRAIN_COMPLETE;
+    assert(step(&c, &s, now+20).right_duty == ROBOT_BASE_DUTY);
+    s.terrain.state = TERRAIN_ASCENDING;
+    assert(step(&c, &s, now+30).right_duty == ROBOT_HIGH_HUMP_DUTY);
+    s.terrain.state = TERRAIN_DESCENDING;
+    assert(step(&c, &s, now+40).right_duty == ROBOT_BASE_DUTY);
+    s.range.state = ROBOT_RANGE_BLOCKED;
+    RobotDecision d = step(&c, &s, now+50);
+    assert(d.mode == ROBOT_OBSTACLE_HOLD && !d.left_duty && !d.right_duty);
+}
+
 int main(void)
 {
+    test_high_hump_base();
     test_steering_observation();
     test_sensor_recovery();
     RobotControl c = {0};

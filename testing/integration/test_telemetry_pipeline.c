@@ -52,6 +52,7 @@ int main(void)
     assert(telem_net_barcode(packet, sizeof(packet)) == 0);
     assert(telem_net_status_json(packet, sizeof(packet)) > 0);
     assert(strstr(packet, "\"t\":200"));
+    assert(strstr(packet, "\"width_cm\":-1,\"clipped\":0"));
     assert(strstr(packet, "\"route\":[76,76,1,1]}") && !strstr(packet, "manual"));
     assert(strstr(packet, ROBOT_ENCODER_FEEDBACK_ENABLE ?
                   "\"encoder_fb\":1" : "\"encoder_fb\":0"));
@@ -62,6 +63,7 @@ int main(void)
     assert(telem_net_status_json(packet, sizeof(packet)) == 0);
     assert(telem_net_status_json(packet, 1) == 0);
 
+    test_snapshot.obstacle = (RobotObstacle){.width_cm = 21, .measured_width_cm = 18, .width_clipped = true};
     /* Never back up old status under a stalled network. */
     for (unsigned i = 2; i <= 100; ++i) {
         clock_ms = i * 200u;
@@ -70,6 +72,7 @@ int main(void)
     }
     assert(telem_net_status_json(packet, sizeof(packet)) > 0);
     assert(strstr(packet, "\"t\":20000"));
+    assert(strstr(packet, "\"width_cm\":18,\"clipped\":1"));
     assert(network_updates == 1); /* no periodic unchanged-state mutex traffic */
     clock_ms += 1;
     telem_net_prepare();

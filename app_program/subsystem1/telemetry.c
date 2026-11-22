@@ -454,7 +454,7 @@ static int prepare_status_json(char *buf, int max)
     return tm_sprintf((UB*)buf, (const UB*)
         "{\"seq\":%u,\"t\":%u,\"mode\":%u,\"fault\":%u,\"stop\":%u,"
         "\"line\":{\"st\":%u,\"err\":%d,\"age\":%u},"
-        "\"range\":{\"cm\":%u,\"st\":%u,\"age\":%u},"
+        "\"range\":{\"cm\":%u,\"st\":%u,\"age\":%u,\"width_cm\":%d,\"clipped\":%u},"
         "\"duty\":[%d,%d],\"odo\":{\"valid\":%u,\"mm\":%d,\"mm_s\":%d},"
         "\"hump\":{\"st\":%u,\"flags\":%u,\"pitch\":%d,\"h\":%u,\"peak\":%u,\"max\":%u},"
         "\"ctl\":{\"gap_max\":%u,\"miss\":%u,\"encoder_fb\":%u,\"ir_test\":%u},\"drop\":%u,"
@@ -462,6 +462,7 @@ static int prepare_status_json(char *buf, int max)
         (UINT)sequence++, (UINT)now, (UINT)s.mode, (UINT)s.faults, (UINT)s.stop_latched,
         (UINT)s.line.state, (INT)s.line.error, (UINT)(now - s.line.timestamp_ms),
         (UINT)s.range.distance_cm, (UINT)s.range.state, (UINT)(now - s.range.timestamp_ms),
+        s.obstacle.width_cm ? (INT)s.obstacle.measured_width_cm : -1, (UINT)s.obstacle.width_clipped,
         (INT)s.motor.left_duty, (INT)s.motor.right_duty, (UINT)s.motor.measured_valid,
         (INT)s.motor.distance_mm, (INT)s.motor.speed_mm_s,
         (UINT)s.terrain.state, (UINT)s.terrain.flags, (INT)s.terrain.pitch_cdeg,

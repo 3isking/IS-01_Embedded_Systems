@@ -79,6 +79,17 @@
  * GP26/GP27 steering thresholds and all Code 39 checks stay unchanged. */
 #define ROBOT_BARCODE_BLACK_LEVEL 550 /* was 600: enter black more readily */
 #define ROBOT_BARCODE_WHITE_LEVEL 500 /* was 400: leave black more readily */
+/* GP28's sideways distance (mm) from the robot's centreline, i.e. from the
+ * point midway between the two drive wheels. Positive: toward the wheel whose
+ * encoder is on GP16/GP17 (right_count); negative: toward GP4/GP5. 0: centred.
+ * Line following keeps turning the robot, which moves an off-centre GP28
+ * forward and back by offset x heading change. Measured from the wheel sum
+ * alone, that stretches one part of a card and squashes another (the P card
+ * failures). Uses the turn calibration in motor_config.h. If unsure of the
+ * sign, try both: the wrong sign doubles the error instead of removing it. */
+#ifndef ROBOT_BARCODE_SENSOR_OFFSET_MM
+#define ROBOT_BARCODE_SENSOR_OFFSET_MM 0
+#endif
 /* Route frames come from the on-robot decoder (subsystem3/barcode_decode.h):
  * wheel distance, peak/edge detection, no fixed thresholds. The levels above
  * only drive the diagnostic timing stream (robot/IS01/barcode/raw). */
@@ -129,7 +140,10 @@
 #define ROBOT_CONTROL_MAX_GAP_MS 30u
 /* Low-speed test profile. PWM percent is NOT a measured speed.
  * Recheck obstacle stopping distance on hardware after increasing duty. */
-#define ROBOT_BASE_DUTY 16 /* percent; modest increase from 12 for straight testing */
+#define ROBOT_BASE_DUTY 16 /* normal forward PWM percent */
+#define ROBOT_HIGH_HUMP_DUTY 90 /* full configured hump assist, applied on the first qualifying tick */
+#define ROBOT_HIGH_HUMP_ENTER_MM 10 /* calibrated 1 cm reference */
+#define ROBOT_HIGH_HUMP_DROP_MM 2 /* drop from this hump's peak; ignore 1 mm quantisation */
 #define ROBOT_STEER_DUTY 12 /* proportional trim; reduced from 16 (<60% black) */
 #define ROBOT_SHARP_OUTER_DUTY 24 /* outer wheel on steep bend; reduced from 30 */
 #define ROBOT_SHARP_BOOST_MAX 2 /* sustained bend peaks at 26%, previously 33% */

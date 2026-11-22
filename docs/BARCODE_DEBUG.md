@@ -63,6 +63,105 @@ at least 3 **fitted** narrow modules of measured clear margin. Pausing doesn't a
   distinguish wrong printing from a physical artifact or scan path. Do not
   use it as a positive fixture without independently checking the card.
 
+### After GP28 was moved: a different P failure
+
+`testing/integration/fixtures/p_moved_gp28.inc` is the continuous 250 Hz
+capture matching the 18-bar P screenshot, cropped to encoder positions
+3952–7330 (white on both sides). Replay with stored calibration 210/3300:
+18 bars, no stream break, no confirmed frame. The final ten bars fit the
+payload and closing star of a backward P. For the candidate opening star,
+measured ink widths are **59, 64, 23, 103, 24** counts in replay (rounded
+edges); the required order is narrow, wide, wide, narrow, narrow. In a
+host-only diagnostic, granting clear margins still doesn't fit; substituting
+the intact five-bar star from the other end **does** fit P. No such substitution
+is allowed on the Pico.
+
+A replay sweep of white ADC 150–250 (step 25), black 2800–4000 (100),
+minimum swing 20–140 (10), valley ceiling 550–950 (100) and dark-gap drop
+100–300 (50) yielded no frame in any of 21,125 combinations. White paper
+before the symbol had median raw ADC 199. This is evidence against changing
+one global threshold, not proof of the mechanical cause. Ensure the **new
+GP28 position** crosses plain paper, then all the bars at mid-height on a
+straight path. Check clearance from tape, captions and the card edge. If
+that is already the case, compare a raw export from a second pass rather
+than widening template tolerances or making the decoder assume a star.
+
+### Cause: GP28 is off-centre and the robot steers across the card
+
+A later live export of the same P card (two passes, same direction) shows
+it. The opening star reads cleanly both times (narrow ~60, wide ~175 units),
+but the rest of the frame comes out about 370 units (~13 mm) shorter than
+that scale predicts. One narrow bar measured 61 units in one pass and 115 in
+the other. A printed card can't change size, so the wheel-sum position wasn't
+GP28's own travel. GP28 sits beside the line, and line following keeps turning
+the robot, which moves an off-centre sensor forward or back by
+offset × heading change.
+
+The decoder now takes GP28's travel from both wheel counts
+(`barcode_sensor_position()` in `subsystem3/barcode_decode.h`). Set
+`ROBOT_BARCODE_SENSOR_OFFSET_MM` in `robot_config.h`: the sideways distance from
+the midpoint between the wheels, positive toward the GP16/GP17 encoder's wheel.
+It is scaled by the effective track width (`MOTOR_TRACK_WIDTH_MM` ×
+`MOTOR_TURN_SCALE_PERMILLE`), so calibrating the turn scale also sharpens this.
+At boot the serial log prints `BARCODE: GP28 offset … mm`. The ADC stream uses
+the same position, so new exports replay identically. Recordings made before
+this change are wheel-sum (offset 0).
+
+`test_offset_sensor_steering` simulates a 50 mm offset with a ±6° weave every
+~85 mm. With the wheel sum alone, 67 of 208 reads succeed; compensated, 208/208.
+The grey stretches in those exports, where gaps never reach white, also suggest
+GP28 drifting sideways onto the card's edge or caption. Keep the bars tall
+enough to cover that sideways swing.
+
+### One stretched bar, anywhere in the frame
+
+Next live P pass (`fixtures/p_stretched_star_gp28.inc`, offset still 0): all
+29 runs match forward `*P*` except the opening star's second wide bar, which
+measured 168 units against 82–97 for the other wide bars. The retry that drops
+one abnormally long wide bar from the width fit used to run only for payload
+bars, and only at ≥ 2× the next-longest bar. It now runs for any bar at ≥ 1.5×,
+stars included. That is safe because every Code 39 character has exactly 3
+wide elements of 9: relabelling one bar can't produce a different valid frame,
+and `bd_fit_edges` still requires every one of the 29 runs to classify
+clearly. `test_one_stretched_bar_any_position` checks all letters, both
+directions and every bar position. A stretched wide bar is always recovered,
+and a narrow bar stretched to look wide never gives a wrong letter.
+
+### GP28 moving back during a steering correction
+
+Third live P export (`barcode-capture(2).json`, offset still 0). It cannot
+decode, for two reasons:
+1. The robot **started with GP28 on the card**. The stream begins at position 0
+   reading dark for ~1 s, so the opening star and its white margin were never
+   scanned. Start with GP28 over at least ~2 cm of plain paper.
+2. Between the payload and the stop star, summed wheel speed jumps ~50% (a
+   steering correction). The stop star's first half appears twice: smeared
+   into a 130-unit fake bar, then again cleanly. GP28, beside the slower
+   wheel, moved back over bars it had already read.
+
+With an offset configured, the decoder now tracks GP28 through turns, wheels
+reversing included. A retreat of up to `BARCODE_REVISIT_MAX` (~30 mm) is
+skipped until GP28 passes its high-water mark again, instead of losing the
+scan. With offset 0 the old rule stands: any wheel reversing breaks the scan.
+In `test_offset_sensor_steering`, ±3.4° bang-bang corrections every ~10 mm
+read 0/104 with the wheel sum and 104/104 tracked.
+
+### A paper speck counted as a bar
+
+Fourth live P export (`barcode-capture(3).json`, backward pass). The 4 ms
+export replays as P, but the robot's own 2 ms bar reports list 16 bars. The
+extra one, at 5466–5477, peaked at 53 (5% of black) inside a wide white gap,
+just over the fixed `BARCODE_PEAK_MIN` of 50. Every real bar peaked above 770.
+Without it the robot's 15 bars fit backward P; with it no window fits. A bar
+must now also reach 1/`BARCODE_PEAK_FRACTION` (1/8) of the darkest bar already
+in the window, so the floor follows each card's own contrast. The faintest
+real narrow bars in the tests are ~17% of their wide neighbours.
+`test_faint_speck_in_gap` replays the robot's bars and puts a ~7% speck in a
+wide gap of every letter: 0/52 before, 52/52 after. This pass fitted with an
+RMS error of 356 per mille, near the 375 borderline limit, because narrow bars
+ranged 17–72 units. That spread is the steering error that
+`ROBOT_BARCODE_SENSOR_OFFSET_MM` removes.
+
 ### Recorded P card: edge-fit rejection, not a merged gap
 
 The Pico reported all 15 bars of the backward `*P*` pass. The separate tape

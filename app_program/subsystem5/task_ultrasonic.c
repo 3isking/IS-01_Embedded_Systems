@@ -131,6 +131,9 @@ LOCAL void do_scan(const char *why)
 			.closest_cm = scan_buf.closest_cm,
 			.closest_deg = (int8_t)scan_buf.closest_deg,
 			.width_cm = scan_buf.valid ? scan_buf.width_cm : 0,
+			.measured_width_cm = scan_buf.valid && scan_buf.width_cm > S5_WIDTH_MARGIN_CM
+				? scan_buf.width_cm - S5_WIDTH_MARGIN_CM : 0,
+			.width_clipped = scan_buf.valid && scan_buf.clipped,
 			.clear_left_cm = scan_buf.clear_left_cm,
 			.clear_right_cm = scan_buf.clear_right_cm,
 			.shift_cm = scan_buf.shift_cm };

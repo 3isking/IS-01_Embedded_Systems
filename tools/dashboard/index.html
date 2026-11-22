@@ -80,15 +80,6 @@ main { padding: 16px; display: grid; gap: 12px; max-width: 1400px; margin: 0 aut
 .tools h2 { margin: 0; flex: 1; }
 input, button, select { font: inherit; color: var(--ink); background: var(--surface);
                 border: 1px solid var(--line); border-radius: 4px; padding: 2px 8px; }
-#routeTest .tools { flex-wrap: wrap; margin: 12px 0 0; }
-#routeCard { display: block; max-width: 100%; height: auto; margin: 8px 0 4px; }
-#routePrint[hidden] { display: none; }
-@media print {
-  @page { margin: 8mm; }
-  header, main > :not(#routeTest), #routeTest > :not(#routePrint) { display: none; }
-  body, #routeTest { background: white; color: black; }
-  main, #routeTest { display: block; padding: 0; border: 0; }
-}
 </style>
 </head>
 <body>
@@ -139,22 +130,13 @@ input, button, select { font: inherit; color: var(--ink); background: var(--surf
       <div class="sub" id="lost"></div><div class="sub" id="barcode"></div></div>
   </section>
 
-  <section class="card" id="routeTest">
-    <h2>Barcode junction instructions</h2>
-    <div id="routeLive" class="sub">Waiting for the Pico's route status.</div>
-    <div class="tools">
-      <label for="routeLetter">Test character</label>
-      <select id="routeLetter" disabled></select>
-      <button id="routeScan" disabled>Simulate scan</button>
-      <button id="routeJunction" disabled>Simulate next junction</button>
-      <button id="routePrintButton" disabled>Print test barcode</button>
-    </div>
-    <div id="routeSim" class="sub" role="status">Loading the firmware's route map…</div>
-    <div class="sub">Simulation never sends commands. For a real test, print at 100% and let GP28 scan the card before the junction.</div>
-    <div id="routePrint" hidden>
-      <svg id="routeCard" role="img" aria-label="Code 39 test barcode" shape-rendering="crispEdges"></svg>
-      <div id="routeCaption"></div>
-    </div>
+  <section class="grid" aria-label="Track measurements">
+    <div class="card"><h2>Measured obstacle width</h2>
+      <div class="big" id="obstacleWidth">&ndash;</div>
+      <div class="sub" id="widthNote">Waiting for an ultrasonic scan.</div></div>
+    <div class="card"><h2>Measured hump height</h2>
+      <div class="big" id="humpHeight">&ndash;</div>
+      <div class="sub" id="heightNote">Waiting for a calibrated IMU reading.</div></div>
   </section>
 
   <section class="card">
@@ -216,8 +198,6 @@ input, button, select { font: inherit; color: var(--ink); background: var(--surf
 <script>
 "use strict";
 const MODES = ["INITIALISING", "DISARMED", "FOLLOWING", "LINE WAIT", "OBSTACLE HOLD", "FAULT STOP", "BYPASSING", "JUNCTION", "JUNCTION DONE"];
-const ROUTE_ACTION = { LEFT: "Turn left", RIGHT: "Turn right", AROUND: "U-turn", FORWARD: "Continue forward" };
-const ROUTE_CODE = [null, "LEFT", "RIGHT", "AROUND", "FORWARD"];
 const ROUTE_STAGE = ["Idle", "Waiting for the next junction", "Moving onto the junction",
   "Settling before the turn", "Turning", "Settling after the turn", "Completed", "Aborted — reset required",
   "Scanning for the selected exit line", "Finding tape: right arc", "Finding tape: left arc",
@@ -337,12 +317,22 @@ function render() {
   $("reboots").firstChild.textContent = reboots;
   $("lost").textContent = "Status packets lost in transit " + lost;
   $("uptime").textContent = "Robot uptime " + clock(s.t);
-  const liveRoute = Array.isArray(s.route) ? s.route : null;
-  const [last, char, action, stage] = liveRoute || [];
-  $("routeLive").textContent = !liveRoute ? "No route status from this firmware." :
-    `Robot scan: ${last ? routeLabel(String.fromCharCode(last)) : "none"} · ` +
-    (action ? `${s.ctl.ir_test ? "IR test" : char ? routeLabel(String.fromCharCode(char)) : "Junction"} → ${ROUTE_ACTION[ROUTE_CODE[action]]} · ` : "") +
-    (ROUTE_STAGE[stage] || "Unknown state");
+  const width = s.range.width_cm;
+  if (Number.isInteger(width) && width > 0)
+    valueWithUnit($("obstacleWidth"), (s.range.clipped ? "≥ " : "") + width, "cm");
+  else $("obstacleWidth").textContent = "–";
+  $("widthNote").textContent = width === undefined ? "Width not reported by this firmware." :
+    width === 0 ? "Below scan resolution." : width < 0 ? "No usable obstacle scan yet." :
+    s.range.clipped ? "Lower bound: one edge was outside the sweep." : "Latest scan · excludes bypass clearance margin.";
+
+  const h = s.hump;
+  const measured = (h.flags & 3) === 1 && Number.isInteger(h.peak) && (h.flags & 4 || h.st >= 2 && h.st <= 4);
+  if (measured) valueWithUnit($("humpHeight"), h.peak, "mm");
+  else $("humpHeight").textContent = "–";
+  $("heightNote").textContent = h.flags & 2 ? "Simulated terrain · not a measurement." :
+    !(h.flags & 1) ? "Height unavailable · IMU not calibrated or invalid." :
+    !measured ? "Waiting for a hump." : (h.flags & 4 ? "Last completed hump" : "Peak so far") +
+    (h.flags & 16 ? " · motion affected estimate." : " · estimated from calibrated tilt.");
   verdict();
   for (const c of charts) c.draw();
 }
@@ -413,54 +403,6 @@ function svgEl(name, attrs, tip) {
   if (tip) { const t = document.createElementNS(NS, "title"); t.textContent = tip; el.append(t); }
   return el;
 }
-function routeLabel(char) { return char === " " ? "[space]" : char; }
-
-async function setupRouteTest() {
-  const select = $("routeLetter"), scan = $("routeScan"), next = $("routeJunction");
-  const print = $("routePrintButton"), preview = $("routeSim"), svg = $("routeCard");
-  try {
-    const response = await fetch("/barcode-routes", {cache: "no-store"});
-    const config = await response.json();
-    if (!response.ok) throw new Error(config.error || `HTTP ${response.status}`);
-    const cards = config.cards, fallback = ROUTE_ACTION[config.default];
-    for (const [char, card] of Object.entries(cards)) select.add(new Option(
-      `${routeLabel(char)} — ${ROUTE_ACTION[card.action]}`, char));
-    if (!select.options.length) { preview.textContent = `No cards mapped. No-card junction: ${fallback}.`; return; }
-    let queued = null;
-    function showCard() {
-      queued = null;
-      next.disabled = false;
-      const char = select.value, {action, modules} = cards[char];
-      svg.setAttribute("viewBox", `0 0 ${modules.length} 12`);
-      svg.setAttribute("width", `${2.5 * modules.length}mm`);
-      svg.setAttribute("height", "30mm");
-      svg.replaceChildren(svgEl("rect", {x: 0, y: 0, width: modules.length, height: 12, fill: "#fff"}));
-      for (const [x, bit] of [...modules].entries()) if (bit === "1")
-        svg.append(svgEl("rect", {x, y: 0, width: 1, height: 12, fill: "#000"}));
-      $("routeCaption").textContent = `Scan left to right →   *${routeLabel(char)}* · ${ROUTE_ACTION[action]}`;
-      preview.textContent = `No-card junction: ${fallback}. Simulate a scan to override it once.`;
-    }
-    select.addEventListener("change", showCard);
-    scan.addEventListener("click", () => {
-      if (queued !== null) return; // one instruction until consumed
-      queued = select.value;
-      next.disabled = false;
-      preview.textContent = `Simulated scan: ${routeLabel(queued)} → ${ROUTE_ACTION[cards[queued].action]}. Waiting for the next junction.`;
-    });
-    next.addEventListener("click", () => {
-      preview.textContent = queued === null ? `Simulated junction (no card): ${fallback}.` :
-        `Simulated junction: enter the junction → ${ROUTE_ACTION[cards[queued].action]}. Instruction consumed.`;
-      queued = null;
-    });
-    print.addEventListener("click", () => window.print());
-    select.disabled = scan.disabled = print.disabled = false;
-    $("routePrint").hidden = false;
-    showCard();
-  } catch (error) {
-    preview.textContent = `Could not load config/barcode_routes.def: ${error.message}`;
-  }
-}
-setupRouteTest();
 
 function drawRuns(svg, runs) {
   svg.replaceChildren();

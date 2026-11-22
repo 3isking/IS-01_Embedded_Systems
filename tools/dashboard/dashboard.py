@@ -358,10 +358,12 @@ def demo_loop(hub, base):
                 route_char = ord(packet["frame"]["char"])
         status = {"seq": seq, "t": t, "mode": mode, "fault": stop, "stop": stop,
                   "line": {"st": 1, "err": int(300 * math.sin(t / 900)), "age": 2},
-                  "range": {"cm": rng_cm + random.randint(-2, 2), "st": rng_st, "age": 40},
+                  "range": {"cm": rng_cm + random.randint(-2, 2), "st": rng_st, "age": 40,
+                            "width_cm": 15 if t >= 23000 else -1, "clipped": 0},
                   "duty": duty, "odo": {"valid": 0 if stop else 1, "mm": mm, "mm_s": speed},
-                  "hump": {"st": 1, "flags": 9, "pitch": int(40 * math.sin(t / 3000)),
-                           "h": 0, "peak": 0, "max": 12},
+                  "hump": {"st": 5 if t >= 15000 else 1, "flags": 13 if t >= 15000 else 9,
+                           "pitch": int(40 * math.sin(t / 3000)), "h": 0,
+                           "peak": 12 if t >= 15000 else 0, "max": 12 if t >= 15000 else 0},
                   "ctl": {"gap_max": 12, "miss": 0, "encoder_fb": 1}, "drop": 0,
                   "route": [route_char, 0, 0, 0]}
         hub.publish(message(base + "/telemetry", json.dumps(status).encode()))

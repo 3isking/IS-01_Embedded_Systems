@@ -74,6 +74,8 @@ typedef struct {
     uint8_t side;            /* OBS_SIDE_xxx: 0 none/stay, 1 left, 2 right */
     uint8_t why;             /* OBS_WHY_xxx (subsystem5/obstacle_decision.h) */
     uint16_t closest_cm, width_cm, clear_left_cm, clear_right_cm, shift_cm;
+    uint16_t measured_width_cm; /* beam-corrected estimate without the bypass margin */
+    bool width_clipped;         /* one edge outside sweep: only a lower bound */
     int8_t closest_deg;      /* servo angle, left negative */
 } RobotObstacle;
 
@@ -109,6 +111,8 @@ typedef struct {
     int16_t last_error;
     uint8_t turn_ticks;
     bool ready_pending, lost_pending, started, obstacle;
+    bool hump_high; /* entry height reached on the current climb */
+    bool hump_descended; /* no reboost on the same hump after a confirmed drop */
     uint8_t latched;
     RobotRoute route;
 } RobotControl;

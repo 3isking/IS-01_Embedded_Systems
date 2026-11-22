@@ -12,6 +12,10 @@ _Static_assert(ROBOT_STEER_MIN_DUTY > 0 &&
                ROBOT_STEER_MIN_DUTY <= ROBOT_STEER_DUTY &&
                ROBOT_BASE_DUTY + ROBOT_STEER_DUTY <= 100,
                "Invalid edge correction duty bounds");
+_Static_assert(ROBOT_HIGH_HUMP_DROP_MM > 0 && ROBOT_HIGH_HUMP_DROP_MM < ROBOT_HIGH_HUMP_ENTER_MM &&
+               ROBOT_HIGH_HUMP_ENTER_MM <= 255 && ROBOT_HIGH_HUMP_DUTY > ROBOT_BASE_DUTY &&
+               ROBOT_HIGH_HUMP_DUTY <= 100,
+               "Invalid high hump assist");
 _Static_assert(ROBOT_STEER_DIRECTION == 1 || ROBOT_STEER_DIRECTION == -1,
                "ROBOT_STEER_DIRECTION must be +1 or -1");
 _Static_assert(ROBOT_MIN_MOVING_DUTY > 0 && ROBOT_MIN_MOVING_DUTY <= ROBOT_BASE_DUTY,
@@ -27,6 +31,17 @@ _Static_assert(ROBOT_IR_JUNCTION_LEVEL > 150 && ROBOT_IR_JUNCTION_LEVEL <= 1000,
 static int moving_duty(int duty)
 {
     return duty < ROBOT_MIN_MOVING_DUTY ? 0 : duty;
+}
+
+static bool hump_eligible(RobotControl *c, const TerrainTelemetry *t, uint32_t now)
+{
+    if ((t->flags & (TERRAIN_VALID | TERRAIN_SIMULATED)) != TERRAIN_VALID || t->faults ||
+        now - t->timestamp_ms > 100u) return false;
+    if (t->state == TERRAIN_LEVEL || t->state == TERRAIN_COMPLETE) c->hump_descended = false;
+    else if (t->state == TERRAIN_DESCENDING || (t->peak_mm >= ROBOT_HIGH_HUMP_ENTER_MM &&
+             t->peak_mm - (int)t->height_mm >= ROBOT_HIGH_HUMP_DROP_MM)) c->hump_descended = true;
+    return !c->hump_descended && (t->state == TERRAIN_ASCENDING || t->state == TERRAIN_CREST) &&
+           (c->hump_high || t->height_mm >= ROBOT_HIGH_HUMP_ENTER_MM);
 }
 
 static RobotDecision stopped(uint8_t mode, uint8_t causes)
@@ -68,6 +83,8 @@ RobotDecision robot_control_with_wheels(RobotControl *c, const RobotSnapshot *s,
     s = &without_range;
     c->latched &= (uint8_t)~ROBOT_FAULT_RANGE;
 #endif
+    c->hump_high = hump_eligible(c, &s->terrain, now);
+    const int base = c->hump_high ? ROBOT_HIGH_HUMP_DUTY : ROBOT_BASE_DUTY;
     c->latched |= s->stop_latched;
     c->latched |= s->faults & (ROBOT_FAULT_MOTOR | ROBOT_FAULT_SYSTEM);
     if (c->latched & ~ROBOT_SENSOR_FAULTS) {
@@ -280,13 +297,13 @@ RobotDecision robot_control_with_wheels(RobotControl *c, const RobotSnapshot *s,
         }
         if (c->junction_probe && now - c->junction_probe_since < ROBOT_IR_JUNCTION_OBSERVE_MS) {
             c->turn_ticks = 0;
-            return (RobotDecision){ROBOT_BASE_DUTY, ROBOT_BASE_DUTY, ROBOT_FOLLOWING, 0};
+            return (RobotDecision){base, base, ROBOT_FOLLOWING, 0};
         }
         if (!mag) c->junction_probe = false;
     }
     if (mag == 0) {
         c->turn_ticks = 0;
-        return (RobotDecision){ROBOT_BASE_DUTY, ROBOT_BASE_DUTY, ROBOT_FOLLOWING, 0};
+        return (RobotDecision){base, base, ROBOT_FOLLOWING, 0};
     }
     int outer, inner;
     if (mag >= ROBOT_SHARP_ERROR) {
@@ -299,8 +316,11 @@ RobotDecision robot_control_with_wheels(RobotControl *c, const RobotSnapshot *s,
         c->turn_ticks = 0;
         int correction = mag * ROBOT_STEER_DUTY / 1000;
         if (correction < ROBOT_STEER_MIN_DUTY) correction = ROBOT_STEER_MIN_DUTY;
-        outer = ROBOT_BASE_DUTY + correction;
-        inner = ROBOT_BASE_DUTY - correction;
+        /* Leave room for steering at high hump duty. Shift both commands
+         * down together rather than clipping away the steering difference. */
+        int steer_base = base > 100 - correction ? 100 - correction : base;
+        outer = steer_base + correction;
+        inner = steer_base - correction;
         if (inner < 0) inner = 0;
     }
     inner = moving_duty(inner);

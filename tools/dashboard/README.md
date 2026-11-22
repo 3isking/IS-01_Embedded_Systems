@@ -26,24 +26,18 @@ Open <http://localhost:8080>. Python standard library only; no internet needed.
 | `--http-host 0.0.0.0` | let other devices on the network open the page |
 | `--http-port N` | page port (default 8080) |
 
-## Barcode instruction cards
+## Track measurements
 
-The **Barcode junction instructions** card reads `config/barcode_routes.def`,
-the same settings compiled into the firmware. Change `ROBOT_JUNCTION_DEFAULT(...)`
-for the no-card action, and add, edit or remove `ROBOT_BARCODE_ROUTE(...)` rows
-for individual letters. Simulate a junction without a scan to preview the default.
-Pick a character, click **Simulate
-scan**, then **Simulate next junction** to preview the one-shot action. The
-simulation runs in the browser only: no broker is needed and nothing reaches the
-robot. Refresh after editing the map; rebuild and flash the Pico before testing
-the new mapping on hardware.
+**Measured obstacle width** (cm) shows the latest ultrasonic sweep estimate, without the
+navigation safety margin. `≥` means one edge was outside the sweep. An unusable
+scan, a width below sensor resolution, or older firmware without `range.width_cm`
+shows a dash rather than substituting the forward distance.
 
-For a track test, click **Print test barcode** and print at 100%. Keep the white
-margins. Lay it flat in GP28's path (not over the steering sensors' tracks),
-with the scan arrow pointing toward the junction and room for the scan to
-complete before GP26/GP27 reach the crossing. The live status shows the Pico's
-last decoded character and whether the route is waiting, executing, complete,
-or aborted.
+**Measured hump height** (mm) shows the peak so far on a hump, retained on completion
+until the next hump. Invalid, uncalibrated and simulated heights aren't presented as
+measurements. Pitch and instantaneous height remain in Ramp / IMU.
+
+Barcode decoding and route configuration on the Pico are unchanged.
 
 Firmware status JSON includes `route: [last, character, action, stage]`:
 characters are ASCII values (`0` means none); actions `0–4` are none, left,

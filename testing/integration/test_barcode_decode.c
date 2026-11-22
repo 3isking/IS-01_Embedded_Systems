@@ -321,6 +321,151 @@ static void test_recorded_p_card(void)
     assert(d.stream == 0 && d.frame_seq == 1 && d.bar_seq == 16);
 }
 
+/* After moving GP28: real scan first; a host-only substitution then isolates
+ * the damaged opening star. It must NEVER be used to repair a frame in firmware. */
+static void test_moved_p_capture(void)
+{
+    static const struct { uint16_t raw; int8_t dp; } scan[] = {
+#include "fixtures/p_moved_gp28.inc"
+    };
+    BarcodeDecoder d;
+    barcode_decode_init(&d, WHITE, BLACK);
+    BarcodeBarReport bars[18];
+    int32_t pos = 3952;
+    for (unsigned i = 0; i < sizeof(scan)/sizeof(scan[0]); ++i) {
+        uint32_t seq = d.bar_seq;
+        pos += scan[i].dp;
+        barcode_decode_sample(&d, scan[i].raw, i*4000u, pos/2, pos-pos/2, true);
+        while (seq < d.bar_seq) {
+            assert(seq < sizeof(bars)/sizeof(bars[0]));
+            bars[seq] = d.report[seq % BARCODE_REPORT_BARS];
+            ++seq;
+        }
+    }
+    assert(d.stream == 0 && d.bar_seq == 18 && d.frame_seq == 0);
+    /* Test the last 15 measured bars even granting unlimited margins. Then
+     * change only the first five, using the same pass's opposite-end star
+     * and its measured inter-character gap. The final ten are unchanged. */
+    int32_t offset = bars[17].end + (bars[13].start-bars[12].end) - bars[8].start;
+    for (int control = 0; control <= 1; ++control) {
+        BarcodeDecoder fit = {0};
+        for (int i = 0; i < BARCODE_FRAME_BARS; ++i) {
+            bool copy = control && i < 5;
+            BarcodeBarReport b = bars[(copy ? 13 : 3) + i];
+            int32_t shift = copy ? offset : 0;
+            fit.bars[i] = (BarcodeBar){(b.start-shift)*256/BARCODE_GRID_POS,
+                                       (b.end-shift)*256/BARCODE_GRID_POS, b.peak};
+        }
+        bd_try_frame(&fit);
+        if (!control) assert(!fit.pending);
+        else assert(fit.pending && fit.next.character == 'P' && fit.next.direction == -1);
+    }
+}
+
+/* Live forward P: every run matches *P* except the opening star's second
+ * wide bar, measured ~1.8x the other wide bars. */
+static void test_recorded_p_stretched_star(void)
+{
+    static const struct { uint16_t raw; int8_t dp; } scan[] = {
+#include "fixtures/p_stretched_star_gp28.inc"
+    };
+    BarcodeDecoder d;
+    barcode_decode_init(&d, WHITE, BLACK);
+    int32_t pos = 1103;
+    for (unsigned i = 0; i < sizeof(scan)/sizeof(scan[0]); ++i) {
+        pos += scan[i].dp;
+        barcode_decode_sample(&d, scan[i].raw, i*4000u, pos/2, pos-pos/2, true);
+    }
+    assert(d.stream == 0 && d.bar_seq == 15 && d.frame_seq == 1);
+    assert(d.frame.character == 'P' && d.frame.direction == 1 && d.frame.method == BARCODE_FIT_EDGES);
+}
+
+/* Live P (robot's own 2 ms bar reports): a 5%-of-black speck in a wide white
+ * gap became a 16th bar. Every real bar peaked above 75%. Without the speck
+ * the robot's 15 bars fit backward P; with it nothing fits. Then the same
+ * speck in a wide gap of every letter, both directions, from raw samples. */
+static void test_faint_speck_in_gap(void)
+{
+    static const BarcodeBarReport robot[] = {
+        {5028,5045,774}, {5089,5208,1120}, {5272,5440,1147}, {5520,5569,920}, {5741,5811,931},
+        {5862,5932,962}, {6073,6104,965}, {6133,6246,1209}, {6313,6490,1203}, {6558,6630,991},
+        {6683,6746,986}, {6814,6983,1194}, {7053,7195,1067}, {7283,7311,792}, {7497,7532,875}};
+    BarcodeDecoder fit = {0};
+    for (int i = 0; i < BARCODE_FRAME_BARS; ++i)
+        fit.bars[i] = (BarcodeBar){robot[i].start*256/BARCODE_GRID_POS, robot[i].end*256/BARCODE_GRID_POS, robot[i].peak};
+    fit.before = fit.bars[0].start - 256*200;
+    bd_try_frame(&fit);
+    assert(fit.pending && fit.next.character == 'P' && fit.next.direction == -1);
+
+    const Sensor sharp = {0.3 * 38, 1.0, 0.004, 1.5, false, false};
+    unsigned ok = 0, total = 0;
+    for (int c = 0; c < 26; ++c)
+        for (int reverse = 0; reverse <= 1; ++reverse) {
+            char text[4] = {'*', (char)('A' + c), '*', 0};
+            Scene s = scene(text, reverse, 38, 95, 1200);
+            int gap = -1; /* the first wide space after bar 2, then a speck in its middle */
+            for (int i = 2; i + 1 < s.bars && gap < 0; ++i)
+                if (s.a[i+1] - s.b[i] > 60) gap = i;
+            assert(gap >= 0);
+            double mid = (s.b[gap] + s.a[gap+1]) / 2;
+            for (int i = s.bars; i > gap + 1; --i) { s.a[i] = s.a[i-1]; s.b[i] = s.b[i-1]; s.gain[i] = s.gain[i-1]; }
+            s.a[gap+1] = mid - 6;
+            s.b[gap+1] = mid + 6;
+            s.gain[gap+1] = 0.18; /* peaks ~7% of black after the spot's blur: a bar at a fixed 5% floor */
+            ++s.bars;
+            Robot r;
+            robot_init(&r, WHITE, BLACK, 0, 0);
+            rng_state = 777u + (uint32_t)(c * 2 + reverse);
+            drive(&r, &s, &sharp);
+            ok += r.frames == 1 && r.last == text[1] && r.direction == (reverse ? -1 : 1);
+            ++total;
+        }
+    printf("faint speck in a wide gap: %u/%u\n", ok, total);
+    assert(ok == total);
+}
+
+/* One bar stretched, every letter, both directions, every bar position:
+ * a stretched WIDE bar still reads the right letter; a narrow bar stretched
+ * to look wide must never read as a different letter. */
+static void test_one_stretched_bar_any_position(void)
+{
+    unsigned recovered = 0, wide_cases = 0;
+    for (int c = 0; c < 26; ++c)
+        for (int reverse = 0; reverse <= 1; ++reverse) {
+            char runs[BARCODE_FRAME_RUNS + 1];
+            char text[4] = {'*', (char)('A' + c), '*', 0};
+            int n = 0;
+            for (int ch = 0; ch < 3; ++ch) {
+                const char *p = text[ch] == '*' ? STAR : CODE39[text[ch] - 'A'];
+                if (ch) runs[n++] = 'n';
+                for (int i = 0; i < 9; ++i) runs[n++] = p[i];
+            }
+            if (reverse)
+                for (int i = 0; i < n / 2; ++i) { char t = runs[i]; runs[i] = runs[n-1-i]; runs[n-1-i] = t; }
+            for (int bar = 0; bar < BARCODE_FRAME_BARS; ++bar)
+                for (int factor = 0; factor < 3; ++factor) {
+                    BarcodeDecoder d = {0};
+                    int pos = 16000;
+                    for (int i = 0; i < BARCODE_FRAME_RUNS; ++i) {
+                        int width = runs[i] == 'w' ? 95 : 38;
+                        if (i == 2 * bar) width = runs[i] == 'w' ? width * (17 + 3 * factor) / 10 /* 1.7-2.3x */
+                                                                 : 95 * (17 + 3 * factor) / 10; /* fake wide */
+                        if (!(i & 1)) d.bars[i/2] = (BarcodeBar){pos * 16, (pos + width) * 16, 900};
+                        pos += width;
+                    }
+                    d.before = d.bars[0].start - 16 * 400;
+                    bd_try_frame(&d);
+                    if (d.pending) assert(d.next.character == text[1] && d.next.direction == (reverse ? -1 : 1));
+                    if (runs[2 * bar] == 'w') {
+                        ++wide_cases;
+                        recovered += d.pending;
+                    }
+                }
+        }
+    printf("one stretched wide bar: %u/%u recovered, no wrong letters\n", recovered, wide_cases);
+    assert(recovered == wide_cases);
+}
+
 /* The 29 widths from the Pico's own bar reports, not the downsampled replay.
  * Making the second wide bar group less distinct must reject the extra RMS
  * allowance, even though the overall RMS actually improves (~0.359). */
@@ -622,8 +767,110 @@ static void test_size_matrix(void)
     assert(!failures);
 }
 
+/* GP28 mounted beside the line while the robot keeps steering across the
+ * card. Bars lie across the line, so what matters is GP28's own travel along
+ * it: centre travel + sideways offset * heading change. Feeding only the
+ * wheel-sum stretches part of the card and squashes the rest. Units: decoder
+ * units (left + right x4 counts, ~34 um); a wheel count is 2 units of its arc. */
+typedef struct { double offset, amp, wavelength, phase; bool zigzag; } Steering;
+#define TRACK_UNITS 2932.0 /* 100 mm */
+
+static bool drive_steering(const Scene *s, const Sensor *k, const Steering *st, int32_t offset_q8,
+                           char want, int8_t direction)
+{
+    BarcodeDecoder d;
+    barcode_decode_init(&d, WHITE, BLACK);
+    barcode_decode_set_offset(&d, offset_q8);
+    const uint32_t base = 0x7fff0000u; /* cross the int32 wrap as well */
+    double centre = 0, x = 0;          /* centre path length, its progress along the line */
+    unsigned frames = 0;
+    char last = 0;
+    int8_t dir = 0;
+    for (uint32_t t = 0;; t += 2000u) {
+        double cycle = centre / st->wavelength + st->phase / 6.283185307179586;
+        double heading = st->zigzag ? st->amp * (4 * fabs(cycle - floor(cycle) - 0.5) - 1)
+                                    : st->amp * sin(6.283185307179586 * cycle);
+        double sensor = x + st->offset * sin(heading); /* + toward the right wheel */
+        if (sensor >= s->end) break;
+        double arc_left = centre - TRACK_UNITS / 2 * heading, arc_right = centre + TRACK_UNITS / 2 * heading;
+        int32_t left = (int32_t)(base + (uint32_t)lround(arc_left / 2 + 100000));
+        int32_t right = (int32_t)(base + (uint32_t)lround(arc_right / 2 + 100000));
+        if (barcode_decode_sample(&d, to_raw(level_at(s, k, sensor), k->noise, WHITE, BLACK), t, left, right, true)) {
+            ++frames;
+            last = d.frame.character;
+            dir = d.frame.direction;
+        }
+        double step = k->speed;
+        x += step * cos(heading);
+        centre += step;
+    }
+    return frames == 1 && last == want && dir == direction;
+}
+
+static void test_offset_sensor_steering(void)
+{
+    /* 50 mm off-centre, +-6 degree weave every ~85 mm. The recorded P passes
+     * came out ~13 mm short; this weave shifts GP28 by up to +-5 mm. Without
+     * compensation most reads fail; a stronger weave with the wheel on the
+     * inside of the turn stalling would break the stream anyway. */
+    const double offset = 1466.0;
+    const int32_t q8 = (int32_t)lround(512 * offset / TRACK_UNITS); /* 256: in line with a wheel */
+    assert(barcode_sensor_position(-5, 7, 0) == 2u);
+    assert(barcode_sensor_position(100, 140, 256) == 280u && barcode_sensor_position(100, 140, -256) == 200u);
+    unsigned plain_ok = 0, fixed_ok = 0, total = 0;
+    for (int n = 30; n <= 60; n += 30)
+        for (int c = 0; c < 26; ++c)
+            for (int reverse = 0; reverse <= 1; ++reverse) {
+                char text[4] = {'*', (char)('A' + c), '*', 0};
+                Scene s = scene(text, reverse, n, 2.5 * n, 10 * n);
+                Sensor k = {0.3 * n, 1.0, 0.012, 2.2, false, false};
+                Steering st = {offset, 0.1, 2500, 0.7 * c + 2.1 * reverse + n, false};
+                for (int side = -1; side <= 1; side += 2) { /* sensor right or left of centre */
+                    Steering mirrored = st;
+                    mirrored.offset *= side;
+                    rng_state = 4000u + (uint32_t)(c * 4 + reverse * 2 + (side > 0)) + (uint32_t)n * 1000u;
+                    plain_ok += drive_steering(&s, &k, &mirrored, 0, text[1], reverse ? -1 : 1);
+                    rng_state = 4000u + (uint32_t)(c * 4 + reverse * 2 + (side > 0)) + (uint32_t)n * 1000u;
+                    fixed_ok += drive_steering(&s, &k, &mirrored, side * q8, text[1], reverse ? -1 : 1);
+                    ++total;
+                }
+            }
+    printf("offset GP28 while steering: wheel-sum %u/%u, compensated %u/%u\n", plain_ok, total, fixed_ok, total);
+    fflush(stdout);
+    assert(fixed_ok == total);
+    assert(plain_ok < total); /* otherwise this test would prove nothing */
+    /* Bang-bang corrections: +-3.4 degrees every ~10 mm. The inner wheel
+     * briefly reverses and GP28, beside it, moves BACK over bars it has read
+     * (as in the live P pass that read half the stop star twice). Wheel sum:
+     * reverse wheels break the scan. Tracked: revisits are skipped. */
+    unsigned zig_plain = 0, zig_fixed = 0, zig_total = 0;
+    for (int c = 0; c < 26; ++c)
+        for (int reverse = 0; reverse <= 1; ++reverse)
+            for (int side = -1; side <= 1; side += 2) {
+                char text[4] = {'*', (char)('A' + c), '*', 0};
+                Scene s = scene(text, reverse, 38, 95, 380);
+                Sensor k = {0.3 * 38, 1.0, 0.012, 1.5, false, false};
+                Steering zig = {side * offset, 0.06, 300, 0.5 * c + reverse, true};
+                rng_state = 9100u + (uint32_t)(c * 4 + reverse * 2 + (side > 0));
+                zig_plain += drive_steering(&s, &k, &zig, 0, text[1], reverse ? -1 : 1);
+                rng_state = 9100u + (uint32_t)(c * 4 + reverse * 2 + (side > 0));
+                zig_fixed += drive_steering(&s, &k, &zig, side * q8, text[1], reverse ? -1 : 1);
+                ++zig_total;
+            }
+    printf("GP28 moving back during corrections: wheel-sum %u/%u, tracked %u/%u\n",
+           zig_plain, zig_total, zig_fixed, zig_total);
+    fflush(stdout);
+    assert(zig_fixed == zig_total && zig_plain < zig_total);
+    /* A mistyped offset is ignored, not clamped into a warped scale. */
+    BarcodeDecoder d;
+    barcode_decode_init(&d, WHITE, BLACK);
+    barcode_decode_set_offset(&d, BARCODE_OFFSET_Q8_MAX + 1);
+    assert(d.offset_q8 == 0);
+}
+
 int main(void)
 {
+    test_offset_sensor_steering();
     test_size_matrix();
     test_weak_spot_all_letters();
     test_faint_narrow_bars();
@@ -631,6 +878,10 @@ int main(void)
     test_recorded_d_card();
     test_recorded_thin_ink();
     test_recorded_p_card();
+    test_moved_p_capture();
+    test_recorded_p_stretched_star();
+    test_faint_speck_in_gap();
+    test_one_stretched_bar_any_position();
     test_borderline_width_guard();
     test_blurred_payload_gaps();
     test_thin_ink_gap_separation();
