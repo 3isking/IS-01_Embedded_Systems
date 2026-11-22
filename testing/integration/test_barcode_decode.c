@@ -83,6 +83,7 @@ typedef struct {
     uint32_t t;
     uint32_t base;  /* encoder offset, to cross the int32 wrap */
     unsigned frames;
+    bool rock; /* simulate per-wheel backlash with unchanged centre position */
     char last;
     int8_t direction;
     uint8_t method;
@@ -100,7 +101,8 @@ static void feed(Robot *r, uint16_t raw, double p)
 {
     uint32_t pos = r->base + (uint32_t)p;
     r->t += 2000u;
-    if (barcode_decode_sample(&r->d, raw, r->t, (int32_t)(pos - pos / 2), (int32_t)(pos / 2), true)) {
+    int32_t left = (int32_t)(pos - pos/2) + (r->rock && (r->t/2000u)%4 == 0 ? 2 : 0);
+    if (barcode_decode_sample(&r->d, raw, r->t, left, (int32_t)(pos - (uint32_t)left), true)) {
         ++r->frames;
         r->last = r->d.frame.character;
         r->direction = r->d.frame.direction;
@@ -297,6 +299,70 @@ static void test_recorded_d_card(void)
     for (int i = 0; i <= BARCODE_WHEEL_BACKLASH + 1; ++i)
         barcode_decode_sample(&d, WHITE, i*2000u, 100-i, 100+2*i, true);
     assert(d.stream == 1 && !d.frame_seq);
+}
+
+/* Dashboard stream 0: 15 card bars, then an unrelated tape bar ~2400 counts later. */
+static void test_recorded_p_card(void)
+{
+    static const struct { uint16_t raw; int8_t dp; } scan[] = {
+#include "fixtures/p_card_gp28.inc"
+    };
+    BarcodeDecoder d;
+    barcode_decode_init(&d, WHITE, BLACK);
+    int32_t p = 6201;
+    for (unsigned i = 0; i < sizeof(scan)/sizeof(scan[0]); ++i) {
+        p += scan[i].dp;
+        if (barcode_decode_sample(&d, scan[i].raw, i * 4000u, p/2, p-p/2, true)) {
+            assert(d.bar_seq == 15 && p < 12516);
+            assert(d.frame.character == 'P' && d.frame.direction == -1);
+            assert(d.frame.method == BARCODE_FIT_EDGES && d.frame.error > BARCODE_EDGE_ERROR_MAX);
+        }
+    }
+    assert(d.stream == 0 && d.frame_seq == 1 && d.bar_seq == 16);
+}
+
+/* The 29 widths from the Pico's own bar reports, not the downsampled replay.
+ * Making the second wide bar group less distinct must reject the extra RMS
+ * allowance, even though the overall RMS actually improves (~0.359). */
+static void test_borderline_width_guard(void)
+{
+    static const int widths[] = {31,110,166,119,164,114,32,251,31,102,31,250,30,124,132,
+                                  58,118,93,35,92,51,103,188,96,210,77,97,183,113};
+    for (int ambiguous = 0; ambiguous <= 1; ++ambiguous) {
+        BarcodeDecoder d = {0};
+        int pos = 600;
+        for (int i = 0; i < BARCODE_FRAME_RUNS; ++i) {
+            int end = pos + (ambiguous && i == 22 ? 168 : widths[i]);
+            if (!(i & 1)) d.bars[i/2] = (BarcodeBar){pos*256/BARCODE_GRID_POS, end*256/BARCODE_GRID_POS, 800};
+            pos = end;
+        }
+        bd_try_frame(&d);
+        if (ambiguous) assert(!d.pending);
+        else assert(d.pending && d.next.character == 'P' && d.next.direction == -1);
+    }
+}
+
+static void test_blurred_payload_gaps(void)
+{
+    const char cards[] = "PAX";
+    for (unsigned c = 0; c < sizeof(cards)-1; ++c) for (int rev = 0; rev <= 1; ++rev) {
+        char text[] = "*P*";
+        text[1] = cards[c];
+        Scene s = scene(text, rev, 38, 99, 1200);
+        Robot r;
+        robot_init(&r, WHITE, BLACK, 0, 0);
+        rng_state = 123 + c;
+        const Sensor blur = {19, 1.0, 0.005, 1.35, false, false}; /* narrow peaks ~68% */
+        for (double p = 0; p < s.end; p += 1.35) {
+            double v = level_at(&s, &blur, p);
+            for (int i = 3; i < 7; ++i) { /* forward bars 4..8, mirrored on reverse passes */
+                int j = rev ? 13-i : i;
+                if (s.a[j+1]-s.b[j] == 38 && p >= s.b[j] && p < s.a[j+1] && v < 0.55) v = 0.55;
+            }
+            feed(&r, to_raw(v, 0.005, WHITE, BLACK), p);
+        }
+        expect(&r, cards[c], rev ? -1 : 1);
+    }
 }
 
 /* Second D pass: these are the Pico's own 15 bar measurements (stream 0,
@@ -523,13 +589,50 @@ static void test_report_cursor(void)
     assert(!barcode_decode_pending(&r.d, &sent, &b) && sent.lost == 7);
 }
 
+/* Measure a baseline per size/ratio/spot, not one averaged score that could
+ * hide a missing letter. Negative scenes use exactly the same sensor model. */
+static void test_size_matrix(void)
+{
+    int failures = 0;
+    for (int n = 30; n <= 90; n += 30) for (int ratio2 = 4; ratio2 <= 6; ++ratio2)
+    for (int blur = 0; blur < 2; ++blur) {
+        Sensor k = {n*(blur ? 0.65 : 0.30), 1.0, 0.012, 3.0, true, false};
+        double wide = n*ratio2/2.0;
+        unsigned ok = 0, false_reads = 0;
+        for (int i = 0; i < 60; ++i) {
+            int item = i/2, rev = i%2;
+            char frame[] = "*A*";
+            if (item < 26) frame[1] += item;
+            Scene s = scene(item == 28 ? "*B" : item == 29 ? "*AB*" : frame, rev, n, wide, 10*n);
+            if (item == 26) s.bars = 0; /* blank */
+            if (item == 27) { s.bars = 1; s.b[0] = s.end-10*n; } /* tape */
+            Robot r;
+            robot_init(&r, WHITE, BLACK, 0, 0);
+            r.rock = true;
+            rng_state = 17u + i + n*60u + ratio2*6000u + blur*50000u;
+            drive(&r, &s, &k);
+            if (item < 26) ok += r.frames == 1 && r.last == frame[1] && r.direction == (rev ? -1 : 1);
+            else false_reads += r.frames;
+        }
+        printf("matrix n=%d ratio=%.1f sigma/n=%.2f: %u/52, %u false in 8 negatives\n",
+               n, ratio2/2.0, k.sigma/n, ok, false_reads);
+        failures += ok != 52 || false_reads != 0;
+    }
+    fflush(stdout);
+    assert(!failures);
+}
+
 int main(void)
 {
+    test_size_matrix();
     test_weak_spot_all_letters();
     test_faint_narrow_bars();
     test_dark_gaps();
     test_recorded_d_card();
     test_recorded_thin_ink();
+    test_recorded_p_card();
+    test_borderline_width_guard();
+    test_blurred_payload_gaps();
     test_thin_ink_gap_separation();
     test_uneven_bars_by_edges();
     test_stop_go();

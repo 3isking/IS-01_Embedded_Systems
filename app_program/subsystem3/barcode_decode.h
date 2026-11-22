@@ -227,8 +227,33 @@ static inline void bd_offer(BarcodeFit *best, int letter, int direction, int met
  * (<= 4096), so the solution fits in 32 bits; only the error needs 64. */
 typedef struct { int32_t total, gs, squares; } BdRunSums; /* squares <= 29 * 4096^2 */
 
+/* An independent width classification for borderline RMS fits. Compare ink
+ * within each symbol (contrast can drift across the card), but check ALL
+ * spaces together, including the two narrow inter-character separators.
+ * These strict separations can agree with at most one 29-bit template. */
+static inline bool bd_separated_symbols(const int32_t y[BARCODE_FRAME_RUNS], uint32_t wide)
+{
+    int32_t narrow_gap = 0, wide_gap = 4096;
+    for (int ch = 0; ch < 3; ++ch) {
+        int32_t narrow_bar = 0, wide_bar = 4096;
+        for (int i = ch * 10; i < (ch + 1) * 10 && i < BARCODE_FRAME_RUNS; ++i) {
+            bool w = (wide >> i) & 1u;
+            if (i & 1) {
+                if (w && y[i] < wide_gap) wide_gap = y[i];
+                if (!w && y[i] > narrow_gap) narrow_gap = y[i];
+            } else {
+                if (w && y[i] < wide_bar) wide_bar = y[i];
+                if (!w && y[i] > narrow_bar) narrow_bar = y[i];
+            }
+        }
+        if (2 * wide_bar < 3 * narrow_bar) return false;
+    }
+    return 4 * wide_gap >= 5 * narrow_gap;
+}
+
 static inline void bd_fit_edges(const int32_t y[BARCODE_FRAME_RUNS], const BdRunSums *sums,
-                                int letter, int direction, uint32_t wide, int stretched, BarcodeFit *best)
+                                int letter, int direction, uint32_t wide, int stretched, BarcodeFit *best,
+                                BarcodeFit *borderline)
 {
     /* Optional retry omits ONE abnormally long payload bar from the least
      * squares estimate. It must still classify unambiguously as wide. */
@@ -271,7 +296,14 @@ static inline void bd_fit_edges(const int32_t y[BARCODE_FRAME_RUNS], const BdRun
     int64_t sse = squares * det - ((int64_t)n0 * g0 + (int64_t)n1 * g1 + (int64_t)n2 * gs);
     if (sse < 0) sse = 0;
     /* RMS/narrow <= 0.35  <=>  sse * det <= 0.1225 * 29 * n0^2 */
-    if (sse * det * 400 > 49 * m22 * (int64_t)n0 * n0) return;
+    if (sse * det * 400 > 49 * m22 * (int64_t)n0 * n0) {
+        /* Recorded reverse pass: all 15 bars resolved, RMS 0.363. Permit
+         * at most 3/8 narrow only with independent support for every bit.
+         * Never combine with the stretched-bar retry or outrank a normal fit. */
+        if (!borderline || sse * det * 64 > 9 * m22 * (int64_t)n0 * n0 ||
+            !bd_separated_symbols(y, wide)) return;
+        best = borderline;
+    }
     if (stretched < 0 && -2 * (int64_t)n2 > n0) {
         /* The sensor can shrink black widths and expand white widths by
          * more than half a narrow module. Only accept this extra bias when
@@ -300,7 +332,7 @@ static inline void bd_fit_edges(const int32_t y[BARCODE_FRAME_RUNS], const BdRun
  * Most templates fail the peak-height check, before any multiplication. */
 static inline void bd_fit_peaks(const int32_t gap[BARCODE_FRAME_BARS - 1], int64_t squares,
                                 const int16_t peak[BARCODE_FRAME_BARS], int letter, int direction,
-                                uint32_t wide, BarcodeFit *best)
+                                uint32_t wide, BarcodeFit *best, BarcodeFit *borderline)
 {
     int32_t tall = INT32_MAX, low = INT32_MIN;
     for (int j = 0; j < BARCODE_FRAME_BARS; ++j) {
@@ -326,7 +358,19 @@ static inline void bd_fit_peaks(const int32_t gap[BARCODE_FRAME_BARS - 1], int64
     if (det <= 0) return;
     /* narrow/2 and wide/2, times det */
     int64_t na = (int64_t)ga * sbb - (int64_t)gb * sab, nb = (int64_t)saa * gb - (int64_t)sab * ga;
-    if (2 * na < 16 * (int64_t)det || 10 * nb < 17 * na || nb > 4 * na) return;
+    if (2 * na < 16 * (int64_t)det || 5 * nb < 8 * na || nb > 4 * na) return;
+    if (10 * nb < 17 * na) {
+        /* At printed ratio 2:1, blur shifts half-height centres and can fit
+         * ~1.62:1 even with clearly separated peak heights. Only retry if
+         * EVERY space fits within a third of the wide/narrow separation;
+         * changing any space bit would then be measurably worse. */
+        for (int k = 0; k < BARCODE_FRAME_BARS - 1; ++k) {
+            int b2 = (int)((wide >> (2*k) & 1u) + (wide >> (2*k+2) & 1u) + 2*(wide >> (2*k+1) & 1u));
+            int64_t residual = gap[k]*(int64_t)det - ((4-b2)*na + b2*nb);
+            if (3*residual > 2*(nb-na) || -3*residual > 2*(nb-na)) return;
+        }
+        best = borderline; /* don't displace an ordinary fit */
+    }
     int64_t sse = squares * det - (na * ga + nb * gb);
     if (sse < 0) sse = 0;
     /* RMS/narrow <= 0.5  <=>  sse * det <= 14 * na^2 */
@@ -369,14 +413,20 @@ static inline void bd_try_frame(BarcodeDecoder *d)
         sums.squares += y[i] * y[i];
     }
     if (darkest < BARCODE_MIN_CONTRAST) return;
-    BarcodeFit best = {0};
+    BarcodeFit best = {0}, borderline = {0};
+    bool ambiguous_retry = false;
     for (int letter = 0; letter < 26; ++letter) {
         uint32_t masks[2];
         bd_masks(letter, &masks[1], &masks[0]);
         for (int k = 0; k < 2; ++k) {
             int direction = k ? 1 : -1;
-            if (runs_ok) bd_fit_edges(y, &sums, letter, direction, masks[k], -1, &best);
-            if (gaps_ok) bd_fit_peaks(gap, squares, peak, letter, direction, masks[k], &best);
+            BarcodeFit retry = {0};
+            if (runs_ok) bd_fit_edges(y, &sums, letter, direction, masks[k], -1, &best, &retry);
+            if (gaps_ok) bd_fit_peaks(gap, squares, peak, letter, direction, masks[k], &best, &retry);
+            if (retry.method) {
+                if (borderline.method) ambiguous_retry = true; /* different letter or direction */
+                borderline = retry;
+            }
         }
     }
     if (!best.method && runs_ok) {
@@ -390,14 +440,15 @@ static inline void bd_try_frame(BarcodeDecoder *d)
                 uint32_t f, b;
                 bd_masks(letter, &f, &b);
                 BarcodeFit candidate = {0};
-                bd_fit_edges(y, &sums, letter, 1, f, longest, &candidate);
+                bd_fit_edges(y, &sums, letter, 1, f, longest, &candidate, 0);
                 if (candidate.method) { if (best.method) return; best = candidate; }
                 candidate.method = 0;
-                bd_fit_edges(y, &sums, letter, -1, b, longest, &candidate);
+                bd_fit_edges(y, &sums, letter, -1, b, longest, &candidate, 0);
                 if (candidate.method) { if (best.method) return; best = candidate; }
             }
         }
     }
+    if (!best.method && !ambiguous_retry) best = borderline;
     if (!best.method) return;
     /* narrow16 is 1/16 encoder unit; margins are compared in Q8 cells. */
     int32_t narrow_q8 = best.narrow16 * 16 / BARCODE_GRID_POS;

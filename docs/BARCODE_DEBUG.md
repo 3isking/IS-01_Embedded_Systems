@@ -27,6 +27,54 @@ and sends nothing to the robot. See the
 [dashboard README](../tools/dashboard/README.md#barcodes-are-decoded-on-the-robot).
 Run `bash tools/test_barcode.sh` and `python3 tools/dashboard/dashboard.py --demo`.
 
+### Size envelope (host-validated, not a hardware guarantee)
+
+Use standard Code 39 `*A*` through `*Z*` with one narrow inter-character gap.
+The matrix in `testing/integration/test_barcode_decode.c` checks narrow modules of
+30, 60 and 90 summed encoder counts (~1.02, 2.05, 3.07 mm), wide:narrow ratios
+2, 2.5 and 3, and Gaussian spot sigma of 0.30 and 0.65 modules. Each cell tests
+all letters in both directions, 1.2%-span noise, stop-go travel and two-count
+wheel rock. Tested peak scan speed is ~77 mm/s (up to 4.5 counts/2 ms).
+The 40-count/sample glitch guard is **not** a supported scan speed. Leave 10
+narrow modules of blank paper on each side (as tested); the decoder requires
+at least 3 **fitted** narrow modules of measured clear margin. Pausing doesn't add distance.
+
+- **Spatial limits:** 3 counts per grid cell gives 10–30 cells per narrow;
+  the seven-cell filter spans at most 0.7 narrow. The 256-cell edge ring is
+  larger than even a 270-count wide bar (90 cells); a long quiet zone need not
+  fit in the ring. The 40-cell closing rule also requires a drop below half
+  peak, or can close earlier near white. The edge fit allows 16–4096 sixteenths
+  of a cell per run; 30–270 counts is inside those bounds. Gap hysteresis uses
+  calibrated contrast and noise, not physical width. An unresolved gap within
+  sensor noise isn't evidence of two bars: no print-size guarantee below 1 mm.
+- **Baseline:** at ratio 2 and sigma 0.65, 46/52, 47/52 and 52/52 decoded at
+  30, 60 and 90 counts respectively. Every other cell: 52/52. All failures
+  had 15 bars. Spot blur shifted half-height centres enough to make a printed
+  2:1 ratio fit near 1.62:1. The peak-fit retry now permits an apparent ratio
+  down to 1.6 only when every centre spacing agrees to within a third of the
+  wide/narrow separation, and the retry is unique. No change to segmentation,
+  margins, edge-fit ratio or ordinary peak-fit bounds. Result: 52/52 in each
+  cell and zero frames on 144 blank, tape, partial and multi-letter negatives.
+- **B capture:** `tools/replay_barcode_capture.py` splits four continuous ADC
+  segments rather than joining by boot-local stream ID. In the last segment
+  the card has 16 raw peaks (all >1.02 black; intervening minima ≤0.81), and
+  the firmware replay agrees with Pico bar reports 2–17 to within four counts.
+  This isn't a 15-bar `*B*`, regardless of scale. The capture alone can't
+  distinguish wrong printing from a physical artifact or scan path. Do not
+  use it as a positive fixture without independently checking the card.
+
+### Recorded P card: edge-fit rejection, not a merged gap
+
+The Pico reported all 15 bars of the backward `*P*` pass. The separate tape
+started 2390 summed wheel counts after the last card bar ended. The measured
+edge-fit RMS was 0.363 narrow widths (ordinary limit 0.350); peak heights
+also overlapped. The cropped 4 ms ADC replay is `testing/integration/fixtures/p_card_gp28.inc`.
+Only if the existing fits fail, a complete template with RMS ≤ 0.375 may now
+qualify: in **each** character every wide bar must be ≥1.5× its widest narrow
+bar, and the smallest wide gap must be ≥1.25× the largest narrow gap across
+the **whole** frame. Both quiet margins still apply. No peak, segmentation,
+normal fit, or quiet-margin constants were changed.
+
 **Historical notes below describe earlier decoder/debug builds, not the
 current telemetry format.** In particular, the old serial width labels and
 `BARCODE: Code39 TEXT` reports are no longer emitted by live acquisition.
