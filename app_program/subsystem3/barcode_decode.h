@@ -23,7 +23,8 @@
  *     - edge widths: each run = narrow or wide, plus a signed edge bias;
  *     - peak heights: wide bars must be PEAK_RATIO taller than narrow ones,
  *       then centre-to-centre distances are fitted (blur cannot move them).
- *     The lowest RMS error (per mille of the fitted narrow width) wins.
+ *     Prefer an accepted edge fit when every wide/narrow width separates;
+ *     otherwise compare RMS error (per mille of the fitted narrow width).
  * Integer arithmetic only: no floating point in the 2 ms line task. One task
  * owns a decoder; results are copied out by the caller, no locks. No
  * <string.h>: kernel sources include this header and define their own size_t. */
@@ -91,6 +92,8 @@ typedef struct {
     /* bars of the current window */
     BarcodeBar bars[BARCODE_FRAME_BARS];
     int32_t bar_count, before; /* before: Q8 end of the bar ahead of bars[0] */
+    int32_t before_visible; /* end before window, excluding marks below half MIN_CONTRAST */
+    int32_t before_ink; /* end before window, excluding faint sub-module specks */
     /* a fitted frame waits for its trailing white margin */
     bool pending;
     BarcodeFrame next;
@@ -421,7 +424,22 @@ static inline void bd_try_frame(BarcodeDecoder *d)
         for (int k = 0; k < 2; ++k) {
             int direction = k ? 1 : -1;
             BarcodeFit retry = {0};
-            if (runs_ok) bd_fit_edges(y, &sums, letter, direction, masks[k], -1, &best, &retry);
+            if (runs_ok) {
+                BarcodeFit edges = {0};
+                bd_fit_edges(y, &sums, letter, direction, masks[k], -1, &edges, &retry);
+                if (edges.method) {
+                    /* Both ends of the Code 39 star have a narrow bar. Test
+                     * it by distance within its symbol, not by ADC height.
+                     * Strict separation of every bar and gap identifies at
+                     * most one mask, so a peak fit cannot overrule it. */
+                    if (bd_separated_symbols(y, masks[k])) {
+                        best = edges;
+                        goto fitted;
+                    }
+                    bd_offer(&best, letter, direction, edges.method, edges.error,
+                             edges.narrow16, edges.wide16);
+                }
+            }
             if (gaps_ok) bd_fit_peaks(gap, squares, peak, letter, direction, masks[k], &best, &retry);
             if (retry.method) {
                 if (borderline.method) ambiguous_retry = true; /* different letter or direction */
@@ -449,11 +467,37 @@ static inline void bd_try_frame(BarcodeDecoder *d)
         }
     }
     if (!best.method && !ambiguous_retry) best = borderline;
+fitted:
     if (!best.method) return;
     /* narrow16 is 1/16 encoder unit; margins are compared in Q8 cells. */
     int32_t narrow_q8 = best.narrow16 * 16 / BARCODE_GRID_POS;
     int32_t margin = BARCODE_QUIET_NARROW * narrow_q8;
-    if (d->bars[0].start - d->before < margin) return;
+    int32_t lead = d->bars[0].start - d->before;
+    if (lead < margin) {
+        /* Paper specks ahead of a clean frame: keep one full module of
+         * uninterrupted white and the full trailing quiet zone. Never use
+         * this exception for a weak bar, peak-only fit or marginal match. */
+        if (lead < narrow_q8 || best.method != BARCODE_FIT_EDGES) return;
+        /* A broad, pale lead-in can look like ink (capture 9). Keep it as a
+         * candidate bar; discount it for the margin only when all 29 widths
+         * classify independently and there is a clear 1.5-module approach. */
+        uint32_t fw, bw;
+        bd_masks(best.letter, &fw, &bw);
+        bool pale_lead = d->before_visible < d->before &&
+            d->bars[0].start - d->before_visible >= margin && 2 * lead >= 3 * narrow_q8 &&
+            best.error <= 300 && bd_separated_symbols(y, best.direction > 0 ? fw : bw);
+        if (!pale_lead && best.error > 200) return;
+        if (!pale_lead && d->bars[0].start - d->before_ink < margin) {
+            /* Short approach (recorded reverse A): allow 2.5 modules
+             * only if bar and space widths independently support every bit. */
+            uint32_t f, b;
+            bd_masks(best.letter, &f, &b);
+            if (2 * lead < 5 * narrow_q8 ||
+                !bd_separated_symbols(y, best.direction > 0 ? f : b)) return;
+        }
+        for (int j = 0; j < BARCODE_FRAME_BARS; ++j)
+            if (peak[j] < BARCODE_MIN_CONTRAST) return;
+    }
     d->next = (BarcodeFrame){bd_pos(d, d->bars[0].start), bd_pos(d, d->bars[BARCODE_FRAME_BARS - 1].end),
         best.narrow16, best.wide16, (uint16_t)best.error, (char)('A' + best.letter),
         (int8_t)best.direction, (uint8_t)best.method};
@@ -468,7 +512,7 @@ static inline void bd_bar(BarcodeDecoder *d, BarcodePoint l, BarcodePoint p, Bar
     if (!bd_edge(d, p.k, l.k, (p.v + l.v) / 2, &start) ||
         !bd_edge(d, p.k, r.k, (p.v + r.v) / 2, &end) || end <= start) {
         d->bar_count = 0; /* too wide for the ring: tape or a junction, not a bar */
-        d->before = r.k << 8;
+        d->before_visible = d->before_ink = d->before = r.k << 8;
         return;
     }
     BarcodeBarReport *report = &d->report[d->bar_seq % BARCODE_REPORT_BARS];
@@ -476,6 +520,10 @@ static inline void bd_bar(BarcodeDecoder *d, BarcodePoint l, BarcodePoint p, Bar
     ++d->bar_seq;
     if (d->bar_count == BARCODE_FRAME_BARS) {
         d->before = d->bars[0].end;
+        if (2 * d->bars[0].peak >= BARCODE_MIN_CONTRAST) d->before_visible = d->before;
+        if (d->bars[0].peak >= BARCODE_MIN_CONTRAST ||
+            d->bars[0].end - d->bars[0].start >= (16 << 8)) /* 16 distance cells */
+            d->before_ink = d->before;
         for (int j = 1; j < BARCODE_FRAME_BARS; ++j) d->bars[j - 1] = d->bars[j];
         --d->bar_count;
     }
@@ -508,7 +556,11 @@ static inline void bd_valley(BarcodeDecoder *d, BarcodePoint v)
      * On a dark patch only split at a pronounced dip from the preceding peak.
      * Don't require a blurred gap to reach an absolute shade of white. */
     int32_t drop = d->pk.v - v.v;
-    if (v.v > BARCODE_VALLEY_MAX && (drop < BARCODE_DARK_GAP_DROP || drop < 2 * d->swing)) {
+    /* A plateau can ripple below VALLEY_MAX too (recorded F pass).
+     * Compare the dip to this bar's rise from its own leading valley,
+     * not just its absolute shade. Keep deep, low-contrast gaps. */
+    if ((v.v >= 500 && v.v <= BARCODE_VALLEY_MAX && 6 * drop < d->pk.v - d->lv.v) ||
+        (v.v > BARCODE_VALLEY_MAX && (drop < BARCODE_DARK_GAP_DROP || drop < 2 * d->swing))) {
         d->merge = true;
         return;
     }
@@ -539,7 +591,7 @@ static inline void bd_smoothed(BarcodeDecoder *d, int32_t k, int32_t v)
     if (!d->have_y) {
         d->have_y = true;
         d->y_first = d->y_last = k;
-        d->before = k << 8;
+        d->before_visible = d->before_ink = d->before = k << 8;
         d->lo = d->hi = now;
         return;
     }
@@ -591,7 +643,7 @@ static inline void bd_smoothed(BarcodeDecoder *d, int32_t k, int32_t v)
             d->frame = d->next;
             ++d->frame_seq;
             d->pending = false;
-            d->before = d->bars[BARCODE_FRAME_BARS - 1].end;
+            d->before_visible = d->before_ink = d->before = d->bars[BARCODE_FRAME_BARS - 1].end;
             d->bar_count = 0; /* never re-send the same bars */
         }
     }

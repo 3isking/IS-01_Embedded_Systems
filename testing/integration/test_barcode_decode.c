@@ -535,6 +535,48 @@ static void test_recorded_thin_ink(void)
     }
 }
 
+/* Reverse A in capture(8): all 15 bars present, approach only 2.61 modules. */
+static void test_recorded_short_approach(void)
+{
+    static const BarcodeBarReport bars[] = {
+        {314,408,608}, {588,852,720}, {1029,1310,691}, {1474,1544,666}, {1916,2003,785},
+        {2128,2451,1038}, {2578,2668,796}, {3061,3125,508}, {3304,3366,485}, {3527,3804,562},
+        {3972,4024,430}, {4204,4447,515}, {4628,4848,664}, {5019,5071,343}, {5472,5522,349}
+    };
+    BarcodeDecoder d = {0};
+    for (int j = 0; j < BARCODE_FRAME_BARS; ++j)
+        d.bars[j] = (BarcodeBar){bars[j].start*256/BARCODE_GRID_POS,
+                                 bars[j].end*256/BARCODE_GRID_POS, bars[j].peak};
+    d.before_visible = d.before = d.before_ink = d.bars[0].start - 25981; /* measured leading gap, Q8 cells */
+    bd_try_frame(&d);
+    assert(d.pending && d.next.character == 'A' && d.next.direction == -1);
+    d.pending = false;
+    d.before_visible = d.before = d.before_ink = d.bars[0].start - 24000; /* below 2.5 modules */
+    bd_try_frame(&d);
+    assert(!d.pending);
+}
+
+/* Same gap as above, but a wide faint mark instead of a dark predecessor. */
+static void test_pale_approach(void)
+{
+    static const BarcodeBarReport bars[] = {
+        {6938,7058,1086},{7183,7516,1192},{7671,8025,1185},{8149,8269,1090},{8603,8705,990},
+        {8820,9141,1090},{9264,9362,993},{9741,9805,525},{9980,10038,436},{10207,10467,499},
+        {10650,10699,396},{10885,11131,529},{11322,11561,459},{11758,11805,293},{12200,12248,320}
+    };
+    BarcodeDecoder d = {0};
+    for (int j = 0; j < BARCODE_FRAME_BARS; ++j)
+        d.bars[j] = (BarcodeBar){bars[j].start*256/BARCODE_GRID_POS,
+                                 bars[j].end*256/BARCODE_GRID_POS, bars[j].peak};
+    d.before = d.before_ink = 6750*256/BARCODE_GRID_POS;
+    bd_try_frame(&d);
+    assert(d.pending && d.next.character == 'A' && d.next.direction == -1);
+    d.pending = false;
+    d.before_visible = d.before; /* A distinct preceding bar is not a blank margin. */
+    bd_try_frame(&d);
+    assert(!d.pending);
+}
+
 /* Thin-ink retry isn't a D shortcut. A clean E passes; one ambiguous
  * pair of white gaps still fails even if overall RMS is small. */
 static void test_thin_ink_gap_separation(void)
@@ -877,6 +919,8 @@ int main(void)
     test_dark_gaps();
     test_recorded_d_card();
     test_recorded_thin_ink();
+    test_recorded_short_approach();
+    test_pale_approach();
     test_recorded_p_card();
     test_moved_p_capture();
     test_recorded_p_stretched_star();

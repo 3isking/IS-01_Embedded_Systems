@@ -140,7 +140,7 @@
 #define ROBOT_CONTROL_MAX_GAP_MS 30u
 /* Low-speed test profile. PWM percent is NOT a measured speed.
  * Recheck obstacle stopping distance on hardware after increasing duty. */
-#define ROBOT_BASE_DUTY 16 /* normal forward PWM percent */
+#define ROBOT_BASE_DUTY 18 /* normal forward PWM percent */
 #define ROBOT_HIGH_HUMP_DUTY 90 /* full configured hump assist, applied on the first qualifying tick */
 #define ROBOT_HIGH_HUMP_ENTER_MM 10 /* calibrated 1 cm reference */
 #define ROBOT_HIGH_HUMP_DROP_MM 2 /* drop from this hump's peak; ignore 1 mm quantisation */
@@ -211,8 +211,8 @@
  * the wheel is still coasting the old way when the next phase starts, which
  * reads as "wheel wrong direction" (abort after the first turn) and puts the
  * coast into the next leg's distance. Extended up to MAX while counts change. */
-#define ROBOT_BYPASS_SETTLE_MS 200u
-#define ROBOT_BYPASS_SETTLE_MAX_MS 1000u
+#define ROBOT_BYPASS_SETTLE_MS 400u
+#define ROBOT_BYPASS_SETTLE_MAX_MS 1500u
 #define ROBOT_BYPASS_DECISION_MAX_AGE_MS 1500u /* only act on a fresh scan decision */
 #define ROBOT_BYPASS_MAX_ATTEMPTS 3u       /* consecutive failed bypasses, then stay */
 #if ROBOT_BYPASS_ENABLE && !ROBOT_ENCODER_FEEDBACK_ENABLE

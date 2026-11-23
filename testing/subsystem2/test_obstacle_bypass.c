@@ -195,7 +195,7 @@ int main(void)
     b = started(BP_SIDE_LEFT, &s);
     run_phase(&b, &s);
     assert(b.phase == BP_LEG_OUT && b.settling);
-    for (int i = 0; i < 30; ++i) {              /* 300 ms > SETTLE_MS, still rolling */
+    for (uint32_t t = 0; t < ROBOT_BYPASS_SETTLE_MS + 100u; t += 10) { /* still rolling */
         s.l -= 10; s.r += 10;
         d = tick(&b, &s, ok_input(&s));
         assert(!d.left_duty && !d.right_duty && b.phase == BP_LEG_OUT && b.settling);
