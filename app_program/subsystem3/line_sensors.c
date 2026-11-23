@@ -189,6 +189,7 @@ void line_sensors_task(INT stacd, void *exinf)
                               (contrast >= 200 || contrast <= -200);
     BarcodeThresholds barcode_thresholds = barcode_sensor_thresholds(white[2], black[2]);
     barcode_decode_init(&barcode_decoder, white[2], black[2]);
+    barcode_decoder.guess_as_final = ROBOT_BARCODE_GUESS_AS_FINAL;
     BarcodeDecodeCursor decode_sent = {0};
     uint32_t decode_last_flush = 0;
     uint32_t barcode_seq = 0;
@@ -245,7 +246,9 @@ void line_sensors_task(INT stacd, void *exinf)
         /* Report bars in small batches and every frame at once. A full queue
          * keeps the cursor: retried next sample, nothing waits. */
         uint32_t unsent = barcode_decoder.bar_seq - decode_sent.bars;
-        if (barcode_decoder.frame_seq != decode_sent.frames || unsent >= BARCODE_REPORT_BARS - 2u ||
+        if (barcode_decoder.frame_seq != decode_sent.frames ||
+            (barcode_decoder.ranking.valid && barcode_decoder.ranking.seq != decode_sent.guesses) ||
+            unsent >= BARCODE_REPORT_BARS - 2u ||
             (unsent && sample_us - decode_last_flush >= BARCODE_DECODE_FLUSH_US)) {
             BarcodeDecodeBatch report;
             if (barcode_decode_pending(&barcode_decoder, &decode_sent, &report) &&

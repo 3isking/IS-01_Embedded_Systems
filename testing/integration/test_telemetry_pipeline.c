@@ -235,6 +235,12 @@ int main(void)
     assert(strstr(packet, "\"bars\":[],\"frame\":{\"seq\":1,\"char\":\"L\",\"dir\":1,\"fit\":\"edges\","
                           "\"err\":120,\"narrow16\":600,\"wide16\":1500,\"start\":10,\"end\":900}}"));
     assert(telem_net_barcode_decode(packet, sizeof(packet)) == 0);
+    decode = (BarcodeDecodeBatch){.has_guess = true, .guess = {'I','Z',-1,563,22}};
+    assert(telem_barcode_decode(&decode));
+    clock_ms += 200;
+    telem_net_prepare();
+    assert(telem_net_barcode_decode(packet, sizeof(packet)) > 0);
+    assert(strstr(packet, "\"bars\":[],\"guess\":{\"char\":\"I\",\"dir\":-1,\"cost\":563,\"runner\":\"Z\",\"delta\":22}}"));
     /* A stalled formatter: the queue fills, then refuses without waiting. */
     decode = (BarcodeDecodeBatch){.count = 1};
     unsigned accepted = 0;

@@ -93,6 +93,14 @@
 /* Route frames come from the on-robot decoder (subsystem3/barcode_decode.h):
  * wheel distance, peak/edge detection, no fixed thresholds. The levels above
  * only drive the diagnostic timing stream (robot/IS01/barcode/raw). */
+/* 1: if no normal fit confirms, accept the Pico's best ranked letter as the
+ * final read (including for routing). 0: report that guess as advisory only. */
+#ifndef ROBOT_BARCODE_GUESS_AS_FINAL
+#define ROBOT_BARCODE_GUESS_AS_FINAL 1
+#endif
+#if ROBOT_BARCODE_GUESS_AS_FINAL != 0 && ROBOT_BARCODE_GUESS_AS_FINAL != 1
+#error "ROBOT_BARCODE_GUESS_AS_FINAL must be 0 or 1"
+#endif
 #ifndef ROBOT_BARCODE_ROUTE_ENABLE
 #define ROBOT_BARCODE_ROUTE_ENABLE 1 /* mapping: config/barcode_routes.def */
 #endif

@@ -356,7 +356,7 @@ static void prepare_barcode_adc_json(char *buf)
 
 EXPORT int telem_barcode_decode(const BarcodeDecodeBatch *batch)
 {
-    if ((!batch->count && !batch->has_frame) || batch->count > BARCODE_REPORT_BARS ||
+    if ((!batch->count && !batch->has_frame && !batch->has_guess) || batch->count > BARCODE_REPORT_BARS ||
         mbf_barcode_decode <= 0)
         return 0;
     return tk_snd_mbf(mbf_barcode_decode, batch, sizeof(*batch), TMO_POL) == E_OK;
@@ -381,8 +381,15 @@ static int format_barcode_decode_json(char *buf, const BarcodeDecodeBatch *b)
             ",\"frame\":{\"seq\":%u,\"char\":\"%c\",\"dir\":%d,\"fit\":\"%s\",\"err\":%u,"
             "\"narrow16\":%d,\"wide16\":%d,\"start\":%d,\"end\":%d}",
             (UINT)b->frame_seq, c, (INT)(f->direction < 0 ? -1 : 1),
-            f->method == BARCODE_FIT_EDGES ? "edges" : "peaks", (UINT)f->error,
+            f->method == BARCODE_FIT_EDGES ? "edges" : f->method == BARCODE_FIT_PULSE ? "pulse" :
+                f->method == BARCODE_FIT_GUESS ? "guess" : "peaks",
+            (UINT)f->error,
             (INT)f->narrow16, (INT)f->wide16, (INT)f->start, (INT)f->end);
+    } else if (b->has_guess) { /* smaller than the mutually exclusive frame object */
+        const BarcodeGuess *g = &b->guess;
+        len += tm_sprintf((UB*)buf + len, (const UB*)
+            ",\"guess\":{\"char\":\"%c\",\"dir\":%d,\"cost\":%u,\"runner\":\"%c\",\"delta\":%u}",
+            g->letter, (INT)g->direction, (UINT)g->cost, g->runner, (UINT)g->delta);
     }
     buf[len++] = '}';
     return len;

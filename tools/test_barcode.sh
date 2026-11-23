@@ -5,6 +5,9 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/barcode-tests.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
+    "$root/testing/integration/test_barcode_small_card.c" -o "$work/test_barcode_small_card"
+"$work/test_barcode_small_card"
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \
     "$root/testing/integration/test_barcode_decode.c" -lm -o "$work/test_barcode_decode"
 "$work/test_barcode_decode"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I"$root/app_program" \

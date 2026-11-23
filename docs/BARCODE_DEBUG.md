@@ -6,13 +6,25 @@ The robot decodes barcodes itself and needs no dashboard. In the 2 ms line task,
 `line_sensors.c` feeds every GP28 sample with its wheel-encoder position to
 `app_program/subsystem3/barcode_decode.h`. The decoder:
 
-- works in distance, not time, so the robot's stop-go motion at low duty does
+- uses distance for its primary fit, so the robot's stop-go motion at low duty does
   not stretch bars;
 - finds every bar as a darkness peak, however faint (narrow bars only reach about
   half of black under the IR spot), and measures it between its half-height
   edges;
 - fits `*A*`..`*Z*` frames in both directions, by edge widths and by peak
   heights, with a white margin of 3 narrow widths before and after.
+
+If a distance fit fails, `barcode_pulse.h` can corroborate a frame using raw
+pulse timing, darkness and wheel travel. A short extra pulse is only considered
+at an end or between complete symbols. On `barcode-capture(6).json`, one pale
+pulse lasted about as long as the wide ink. Rather than ordering bars on a 1 ms
+difference, the fallback requires two distinctly darker bars per symbol and
+allows at most one duration tie. It checks the three required wide gaps and
+both stars against the same Code 39 masks as the primary fit. Up to two narrow
+gaps, in different symbols, may be outliers only if they are *longer than the
+wide band*, not merely difficult to classify. Conflicting alignments do not
+confirm; the quiet margins include any extra pulse. Accepted frames report
+`fit: "pulse"`. All these decisions are made on the robot.
 
 A frame goes to the [junction instructions](ROBOT_INTEGRATION.md#barcode-junction-instructions),
 to USB serial as

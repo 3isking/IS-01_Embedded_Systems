@@ -12,10 +12,15 @@ int main(void)
     BarcodeDecoder d;
     barcode_decode_init(&d, white, black);
     while (scanf("%" SCNu32 "%" SCNd32 "%u", &t, &pos, &raw) == 3) {
-        uint32_t first = d.bar_seq;
+        uint32_t first = d.bar_seq, guesses = d.ranking.seq;
         /* Only the summed wheel position is available in the export. */
         if (barcode_decode_sample(&d, raw, t, pos/2, pos-pos/2, true))
             printf("frame %c %d\n", d.frame.character, d.frame.direction);
+        if (d.ranking.seq != guesses) {
+            BarcodeGuess g = d.ranking.result;
+            printf("guess %c %d %u runner %c delta %u\n", g.letter, g.direction,
+                   (unsigned)g.cost, g.runner, (unsigned)g.delta);
+        }
         while (first != d.bar_seq) {
             BarcodeBarReport b = d.report[first++ % BARCODE_REPORT_BARS];
             printf("bar %" PRId32 " %" PRId32 " %d\n", b.start, b.end, b.peak);

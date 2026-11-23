@@ -45,11 +45,17 @@ def parse(packet):
         if (not isinstance(frame, dict) or not _int(frame.get("seq"), *u32) or
                 not isinstance(frame.get("char"), str) or len(frame["char"]) != 1 or
                 not " " <= frame["char"] <= "~" or frame.get("dir") not in (-1, 1) or
-                frame.get("fit") not in ("edges", "peaks") or
+                frame.get("fit") not in ("edges", "peaks", "pulse") or
                 not _int(frame.get("err"), 0, 65535) or
                 any(not _int(frame.get(k), *i32) for k in ("narrow16", "wide16", "start", "end"))):
             raise ValueError("invalid decoder frame")
-    if not bars and frame is None:
+    guess = packet.get("guess")
+    if guess is not None and (not isinstance(guess, dict) or frame is not None or
+            any(not isinstance(guess.get(k), str) or len(guess[k]) != 1 or not 'A' <= guess[k] <= 'Z'
+                for k in ('char', 'runner')) or guess.get('dir') not in (-1, 1) or
+            any(not _int(guess.get(k), 0, 65535) for k in ('cost', 'delta'))):
+        raise ValueError("invalid robot guess")
+    if not bars and frame is None and guess is None:
         raise ValueError("empty decoder message")
     return bars, frame
 
@@ -62,6 +68,7 @@ class DecoderView:
         self.frames = deque(maxlen=MAX_FRAMES)
         self.stream = self.next = self.lost = self.swing = None
         self.last_packet = None
+        self.guess = None
         self.notice = "Waiting for the robot's decoder (robot/IS01/barcode/decoder)."
 
     def feed(self, packet, now=None):
@@ -83,6 +90,7 @@ class DecoderView:
                        "Decoded on the robot. The dashboard only displays it.")
         self.stream, self.lost, self.swing = packet["stream"], packet["lost"], packet["swing"]
         self.next = (packet["seq"] + len(bars)) & 0xffffffff
+        self.guess = packet.get("guess")  # display the Pico's result verbatim; never infer from bars
         for k, (start, end, peak) in enumerate(bars):
             self.bars.append((start, end, peak, (packet["seq"] + k) & 0xffffffff))
         if frame is not None:
@@ -102,7 +110,7 @@ class DecoderView:
                            "wide_mm": round(f["wide16"] * UM_PER_POS / 16000, 2),
                            "length_mm": round((f["end"] - f["start"]) * UM_PER_POS / 1000, 1),
                            "rx": entry["rx"], "ago_s": round(max(0.0, now - entry["rx"]), 1)})
-        return {"frames": frames,
+        return {"frames": frames, "guess": self.guess,
                 "bars": [[round((e - s) * UM_PER_POS), p, q] for s, e, p, q in self.bars][-24:],
                 "swing": self.swing, "lost": self.lost, "stream": self.stream,
                 "notice": self.notice}

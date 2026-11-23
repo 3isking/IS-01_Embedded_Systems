@@ -5,6 +5,10 @@ already publishes. **Display only:** the dashboard subscribes and never
 publishes, its web server accepts no POST, and the robot subscribes to
 nothing, so no page or script can change what the robot does. Barcodes are
 decoded on the robot; it reads and acts on them with no dashboard running.
+The Pico also ranks imperfect 15–17-bar scans in subsystem 3. An optional
+`guess` telemetry object supplies its letter, direction, mismatch, runner-up
+and score gap. The dashboard only displays it. A guess is not a probability,
+confirmed frame or route command; older firmware without `guess` shows none.
 
 ```
 robot (Pico W) --WiFi--> Mosquitto on the laptop <-- dashboard.py --> browser

@@ -143,6 +143,7 @@ input, button, select { font: inherit; color: var(--ink); background: var(--surf
     <h2>Barcode · decoded on the robot</h2>
     <div class="big" id="dcFrame">No barcode read yet</div>
     <div class="sub" id="dcFrames"></div>
+    <div class="sub" id="dcGuess"></div>
     <div class="sub" id="dcNotice">Waiting for the robot's decoder (robot/IS01/barcode/decoder).</div>
     <div class="sub" id="dcMeta"></div>
     <div class="sub">The Pico decodes GP28 on its own and acts on what it reads; this page only shows it.
@@ -432,7 +433,8 @@ function renderDecoder() {
   const [last, ...older] = decoder.frames;
   $("dcFrame").textContent = last ? `${last.char} · read ${last.direction}` : "No barcode read yet";
   $("dcFrames").textContent = !last ? "" :
-    `${last.fit === "edges" ? "Edge" : "Peak"} fit, error ${(last.error * 100).toFixed(1)}% of narrow · ` +
+    (last.fit === "pulse" ? "Optical pulse timing · " :
+      `${last.fit === "edges" ? "Edge" : "Peak"} fit, error ${(last.error * 100).toFixed(1)}% of narrow · `) +
     `narrow ${last.narrow_mm} mm, wide ${last.wide_mm} mm, card ${last.length_mm} mm · ${ago(last.rx)}` +
     (older.length ? "  |  Earlier: " + older.map(f => `${f.char} (${f.direction}, ${ago(f.rx)})`).join(" · ") : "");
   $("barcode").textContent = last ? `Robot read barcode ${last.char} (${last.direction}) ${ago(last.rx)}`
@@ -451,6 +453,9 @@ function onDecoder(d, live, stamp) {
       `error ${(last.error * 100).toFixed(1)}% of narrow)`, "", stamp);
     lastFrameRx = last.rx;
   }
+  const g = d.guess;
+  $("dcGuess").textContent = g ? `Pico guess (unconfirmed): ${g.char} · ${g.dir < 0 ? "backward" : "forward"}` +
+    ` · mismatch ${(g.cost / 100).toFixed(2)} · runner-up ${g.runner} (+${(g.delta / 100).toFixed(2)}). Not used for routing.` : "";
   $("dcNotice").textContent = d.notice;
   $("dcMeta").textContent = `Stream ${d.stream ?? "–"} · bar threshold (swing) ${d.swing ?? "–"}/1000 · ` +
     `bars the robot could not send ${d.lost ?? 0}`;

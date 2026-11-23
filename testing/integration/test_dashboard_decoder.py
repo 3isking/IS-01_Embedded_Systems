@@ -54,6 +54,24 @@ class DecoderViewTests(unittest.TestCase):
         self.assertIn("only displays", result["notice"])
         self.assertEqual(view.snapshot(now=104.5)["frames"][0]["ago_s"], 3.5)
 
+    def test_advisory_guess_on_reported_17_bar_pass(self):
+        # Actual bar telemetry from barcode-I-17bars-snapshot.json; no frame.
+        bars = [[911,924,382],[958,999,850],[1035,1075,827],[1213,1224,177],
+                [1298,1302,304],[1336,1341,329],[1369,1399,802],[1459,1464,202],
+                [1495,1523,756],[1659,1665,246],[1700,1704,243],[1740,1769,779],
+                [1800,1831,825],[1858,1863,363],[1910,1935,548],[1970,1987,478],
+                [1995,2014,518]]
+        view = DecoderView()
+        for i in range(0, len(bars), 8):
+            d = view.feed(decoder_message(i, bars[i:i+8]))
+        self.assertEqual(d['frames'], [])
+        self.assertIsNone(d['guess'])  # bars alone must never cause a dashboard read
+        guess = {'char':'X', 'dir':1, 'runner':'Y', 'cost':236, 'delta':53}
+        result = view.feed(dict(decoder_message(17, []), guess=guess))
+        self.assertEqual(result['guess'], guess)
+        self.assertEqual(result['frames'], [])
+        self.assertIsNone(view.feed(decoder_message(17, bars[:1]))['guess'])
+
     def test_invalid_messages_are_ignored_not_trusted(self):
         view = DecoderView()
         view.feed(json.loads(FRAME), now=1.0)

@@ -105,10 +105,20 @@ static void print_record(const RobotDiagnostic *r)
             (UW)v[0], (UW)v[1], (UW)v[2], (UW)v[3]);
         break;
     case DIAG_BARCODE: {
-        /* value: character, direction, fit (1 edges, 2 peaks), RMS error per
+        /* value: character, direction, fit (1 edges, 2 peaks, 3 optical timing), RMS error per
          * mille of narrow, narrow and wide in 1/16 encoder unit (left + right
          * counts; one unit is pi * 63 mm / (2 * 2900) = 34.125 um). */
         UW narrow_um = (UW)v[4] * 34125u / 16000u, wide_um = (UW)v[5] * 34125u / 16000u;
+        if (v[2] == 4) {
+            tm_printf((UB*)"BARCODE: *%c* read %s, Pico guess accepted as final; mismatch %u.%02u\n",
+                      (INT)v[0], v[1] < 0 ? "backward" : "forward", (UW)v[3]/100u, (UW)v[3]%100u);
+            break;
+        }
+        if (v[2] == 3) {
+            tm_printf((UB*)"BARCODE: *%c* read %s, optical pulse timing; narrow %u um, wide %u um\n",
+                      (INT)v[0], v[1] < 0 ? "backward" : "forward", narrow_um, wide_um);
+            break;
+        }
         tm_printf((UB*)"BARCODE: *%c* read %s, %s fit, error %u.%03u narrow; narrow %u um, wide %u um\n",
                   (INT)v[0], v[1] < 0 ? "backward" : "forward", v[2] == 1 ? "edge" : "peak",
                   (UW)v[3] / 1000u, (UW)v[3] % 1000u, narrow_um, wide_um);

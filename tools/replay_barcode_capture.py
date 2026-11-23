@@ -64,7 +64,8 @@ def main():
         lines = subprocess.run([args.replayer], input=data, text=True, capture_output=True, check=True).stdout.splitlines()
         bars = [(int(a), int(b)) for line in lines if line.startswith('bar ') for _, a, b, _ in [line.split()]]
         frames = [line for line in lines if line.startswith('frame ')]
-        print(f'ADC segment {i}: {len(samples)} samples, {len(bars)} bars, frames: {frames}')
+        guesses = [line for line in lines if line.startswith('guess ')]
+        print(f'ADC segment {i}: {len(samples)} samples, {len(bars)} bars, frames: {frames}, guesses: {guesses}')
         if args.check_b:
             assert not frames
         if args.check_b and i == len(sessions):
